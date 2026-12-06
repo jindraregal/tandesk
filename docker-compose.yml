@@ -1,0 +1,79 @@
+# Tandesk on Coolify (or any Docker host). See docs/DEPLOY.md.
+# The control plane creates one container per desktop. It reaches Docker only through a
+# filtering socket proxy on an internal network: no swarm, secrets, plugins or system calls.
+services:
+  tandesk:
+    build: .
+    image: ghcr.io/jindraregal/tandesk:latest
+    restart: unless-stopped
+    depends_on: [docker-proxy]
+    environment:
+      # Coolify: routes https://<your domain> to port 8080 and fills SERVICE_FQDN_TANDESK.
+      - SERVICE_FQDN_TANDESK_8080
+      - PUBLIC_URL=${PUBLIC_URL:-${SERVICE_FQDN_TANDESK:-http://localhost:8080}}
+      - DOCKER_HOST=tcp://docker-proxy:2375
+      # Unset = generated on first boot and printed once in the logs.
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      # Optional: seeds API keys once ("name:token,…"). Normally you create keys in the app.
+      - MCP_TOKENS=${MCP_TOKENS:-}
+      # name=url pairs, ';'-separated, e.g. "res-de=http://user:pass@gate.example.com:7000"
+      - PROXIES=${PROXIES:-}
+      - DEFAULT_SIZE=${DEFAULT_SIZE:-medium}
+      - MAX_VMS=${MAX_VMS:-10}
+      - IDLE_STOP_MINUTES=${IDLE_STOP_MINUTES:-0}
+      - AUTO_SLEEP_MINUTES=${AUTO_SLEEP_MINUTES:-5}
+      - VAPID_CONTACT=${VAPID_CONTACT:-mailto:admin@localhost}
+      - DESKTOP_IMAGE=${DESKTOP_IMAGE:-}
+      # Automatic patching of desktops (hours between runs, 0 = off) and days before a long-asleep one is stopped
+      - DESKTOP_IMAGE_REFRESH_HOURS=${DESKTOP_IMAGE_REFRESH_HOURS:-24}
+      - DESKTOP_ASLEEP_STOP_DAYS=${DESKTOP_ASLEEP_STOP_DAYS:-7}
+      # All desktops together reserve at most this share of the machine (hard Docker limits)
+      - RESOURCE_CPU_PERCENT=${RESOURCE_CPU_PERCENT:-30}
+      - RESOURCE_MEMORY_PERCENT=${RESOURCE_MEMORY_PERCENT:-30}
+      # Per-desktop disk caps in GB: /home (0 = no cap; needs a Linux host) and installed software
+      - DESKTOP_DISK_GB=${DESKTOP_DISK_GB:-0}
+      - DESKTOP_SYSTEM_DISK_GB=${DESKTOP_SYSTEM_DISK_GB:-5}
+      # e.g. runsc (gVisor) if installed on the host, for a stronger desktop sandbox
+      - DESKTOP_RUNTIME=${DESKTOP_RUNTIME:-}
+      # Old hostnames to redirect to PUBLIC_URL, comma-separated
+      - LEGACY_HOSTS=${LEGACY_HOSTS:-}
+      # The desktops' Docker network; a fixed subnet lets host services bind to its gateway
+      - VM_NETWORK=${VM_NETWORK:-tandesk-vms}
+      - VM_NETWORK_SUBNET=${VM_NETWORK_SUBNET:-}
+      - VM_NETWORK_GATEWAY=${VM_NETWORK_GATEWAY:-}
+      # All state lives in one host directory: data/ (database, secrets, keys) and every desktop's
+      # /home (Chromium profile and logins included). Copy it to another machine and run the same
+      # image there: the desktops come back on first use.
+      - DESKTOP_STORAGE_DIR=${TANDESK_STATE_DIR:-/var/lib/tandesk}
+      - DATA_DIR=/state/data
+    volumes:
+      # The whole directory, not .../data: Coolify drops a suffix after a variable in a mount.
+      - ${TANDESK_STATE_DIR:-/var/lib/tandesk}:/state
+    networks: [default, docker]
+    mem_limit: 512m
+
+  docker-proxy:
+    # 3.4: rebuilt weekly with HAProxy 3.4 and Alpine fixes (the vX.Y.Z tags are no longer updated).
+    image: tecnativa/docker-socket-proxy:3.4
+    restart: unless-stopped
+    environment:
+      - CONTAINERS=1
+      - EXEC=1
+      - IMAGES=1
+      - BUILD=1
+      - NETWORKS=1
+      - VOLUMES=1
+      - INFO=1
+      - VERSION=1
+      - POST=1
+      - ALLOW_START=1
+      - ALLOW_STOP=1
+      - ALLOW_RESTARTS=1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [docker]
+    mem_limit: 64m
+
+networks:
+  docker:
+    internal: true

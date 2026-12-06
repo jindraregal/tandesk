@@ -1,0 +1,5 @@
+#!/bin/sh
+# Wait for the X server, then run the session.
+for _ in $(seq 1 50); do xdpyinfo -display :1 >/dev/null 2>&1 && break; sleep 0.2; done
+xset -display :1 s off -dpms 2>/dev/null || true
+exec dbus-launch --exit-with-session xfce4-session

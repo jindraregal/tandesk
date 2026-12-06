@@ -1,0 +1,16 @@
+{
+  "PasswordManagerEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "AutofillAddressEnabled": false,
+  "DownloadDirectory": "/home/tandesk/Shared/Downloads",
+  "PromptForDownloadLocation": false,
+  "DefaultBrowserSettingEnabled": false,
+  "MetricsReportingEnabled": false,
+  "URLBlocklist": [
+    "file:///home/desk",
+    "file:///home/desk/*",
+    "file:///proc/*",
+    "file:///run/*"
+  ],
+  "RestoreOnStartup": 1
+}

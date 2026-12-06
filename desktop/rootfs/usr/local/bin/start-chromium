@@ -1,0 +1,15 @@
+#!/bin/sh
+# One container owns this profile, so a lock left by a previous boot is stale.
+PROFILE="$HOME/.config/tandesk-chromium"
+mkdir -p "$PROFILE"
+rm -f "$PROFILE"/Singleton*
+for _ in $(seq 1 50); do xdpyinfo -display :1 >/dev/null 2>&1 && break; sleep 0.2; done
+# --no-sandbox: Docker's default seccomp profile blocks the namespaces Chromium's
+# sandbox needs; the container is the sandbox. --test-type hides the warning bar.
+exec /usr/bin/chromium \
+  --user-data-dir="$PROFILE" \
+  --remote-debugging-port=9222 --remote-allow-origins=* \
+  --proxy-server=http://127.0.0.1:3128 --proxy-bypass-list='<-loopback>' \
+  --no-sandbox --test-type --no-first-run --no-default-browser-check \
+  --disable-dev-shm-usage --password-store=basic --start-maximized \
+  --disable-features=Translate,MediaRouter "$@"

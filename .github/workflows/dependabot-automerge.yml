@@ -1,0 +1,22 @@
+# Dependabot security updates are enabled on the repository (there is no dependabot.yml for version
+# updates), so every Dependabot pull request fixes a known vulnerability. Patch-level ones are
+# squash-merged right away; minor and major ones stay open for a human.
+name: Dependabot auto-merge
+on: pull_request # GitHub's documented pattern; write permissions below apply to Dependabot PRs
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  automerge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      - if: steps.meta.outputs.update-type == 'version-update:semver-patch'
+        run: gh pr merge --squash "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

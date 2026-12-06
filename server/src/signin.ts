@@ -1,0 +1,253 @@
+// Signing in from the vault: the owner's device opens one entry and sends its username and
+// password here; this types them into the desktop's browser over CDP and forgets them. The model's
+// screen and browser tools stay refused the whole time (the handoff keeps a human in control, and
+// the desktop's screen is held), 2FA and captchas are left to the owner in the live view, and a
+// signed-in session ends the handoff by itself.
+import type { Page } from "playwright-core";
+import type { BrowserApi } from "./browser.ts";
+import { UserError, type Core } from "./core.ts";
+import { randomToken } from "./crypto.ts";
+import type { Db } from "./db.ts";
+import { mayTypeOn, platformOf, type Platform, type SignInRow, type Vault } from "./vault.ts";
+
+const TICK_MS = 700;
+/** The password is dropped if the site has not asked for it by then. */
+const PASSWORD_HOLD_MS = 90_000;
+/** Then the attempt gives up watching for success (2FA, captchas). The handoff stays open. */
+const ATTEMPT_MS = 5 * 60_000;
+const MAX_PER_HANDOFF = 3;
+
+export const PASSWORD_FIELD = 'input[type="password"]';
+export const USERNAME_FIELD = 'input[autocomplete~="username"], input[type="email"], input[name="identifier"], input[name="username"], input[name="email"], input[name="login"]';
+
+/** What the sign-in needs from a browser tab. Kept small so the steps can be tested without one. */
+export interface LoginTab {
+  url(): string;
+  visible(selector: string): Promise<boolean>;
+  /** Type into the first visible match, but only if `guard(url)` still holds right before typing. */
+  type(selector: string, text: string, guard: (url: string) => boolean): Promise<void>;
+  /** Send the field's form: its submit button when there is one, else Enter. */
+  submit(selector: string): Promise<void>;
+  /** Pick this account in an account chooser (Google's), if one shows it. */
+  pickAccount(username: string): Promise<boolean>;
+  hasCookie(url: string, name: string): Promise<boolean>;
+}
+
+export type Outcome = { status: "signed_in" | "failed" | "cancelled"; step: string };
+
+/**
+ * The steps of one attempt. Types the username and the password at most once each, and only on the
+ * platform's own https hosts; then only watches. `report` gets each step for the owner's screen.
+ */
+export async function runSteps(
+  platform: Platform,
+  creds: { username: string; password: string },
+  tab: LoginTab,
+  live: () => boolean,
+  report: (step: string) => void,
+  clock = { now: () => Date.now(), sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) },
+): Promise<Outcome> {
+  let secret: { username: string; password: string } | null = { ...creds };
+  const t0 = clock.now();
+  let seenLogin = false;
+  let userTyped = false;
+  let passTyped: { at: number; url: string } | null = null;
+  const signedIn = async () => {
+    const s = platform.signedIn;
+    const url = tab.url();
+    if ("cookie" in s) return tab.hasCookie(s.cookie.url, s.cookie.name);
+    if ("leaves" in s) return seenLogin && url.startsWith("https://") && !mayTypeOn(platform, url);
+    return !!passTyped && clock.now() - passTyped.at > 1500 && url !== passTyped.url && !(await tab.visible(PASSWORD_FIELD));
+  };
+  try {
+    for (;;) {
+      if (!live()) return { status: "cancelled", step: "The handoff ended." };
+      const onLogin = mayTypeOn(platform, tab.url());
+      if (onLogin) seenLogin = true;
+      if (await signedIn()) return { status: "signed_in", step: `Signed in to ${platform.name}.` };
+      if (clock.now() - t0 > ATTEMPT_MS) return { status: "failed", step: "Not signed in after 5 minutes. Finish in the live view, or try again." };
+      if (secret && clock.now() - t0 > PASSWORD_HOLD_MS) {
+        secret = null;
+        report("The site never asked for the password, so Tandesk dropped it. Finish in the live view.");
+      }
+      if (secret && onLogin) {
+        const guard = (url: string) => mayTypeOn(platform, url);
+        if (!userTyped && secret.username && (await tab.visible(USERNAME_FIELD))) {
+          // Username first, also when the password field is on the same form (sent with the password then).
+          report("Typing the username…");
+          await tab.type(USERNAME_FIELD, secret.username, guard);
+          userTyped = true;
+          if (!(await tab.visible(PASSWORD_FIELD))) await tab.submit(USERNAME_FIELD);
+        } else if (await tab.visible(PASSWORD_FIELD)) {
+          report("Typing the password…");
+          const url = tab.url();
+          await tab.type(PASSWORD_FIELD, secret.password, guard);
+          secret = null;
+          await tab.submit(PASSWORD_FIELD);
+          passTyped = { at: clock.now(), url };
+          report("Password sent. If the site asks for a code or a captcha, finish it in the live view.");
+        } else if (!userTyped && secret.username && (await tab.pickAccount(secret.username))) {
+          userTyped = true;
+          report("Picked the account…");
+        }
+      }
+      await clock.sleep(TICK_MS);
+    }
+  } catch {
+    // Never pass the browser's error on: it is about a page the password was meant for.
+    return { status: "failed", step: "The browser stopped answering during sign-in. Finish in the live view, or try again." };
+  } finally {
+    secret = null;
+  }
+}
+
+/** Words on a site's own continue / sign-in button (not "Continue with Google"). */
+const SUBMIT_TEXT = /^(next|další|ďalej|continue|pokračovat|pokračovať|log ?in|sign ?in|přihlásit(?: se)?|prihlásiť(?: sa)?|submit|odeslat|weiter|anmelden)$/i;
+
+/** A Playwright page as a LoginTab. Only the top frame is used. */
+export function playwrightTab(page: Page): LoginTab {
+  const first = (selector: string) => page.locator(selector).filter({ visible: true }).first();
+  return {
+    url: () => page.url(),
+    visible: async (selector) => (await page.locator(selector).filter({ visible: true }).count()) > 0,
+    async type(selector, text, guard) {
+      const field = first(selector);
+      await field.focus({ timeout: 5000 });
+      await field.evaluate((el) => (el as HTMLInputElement).select?.());
+      if (!guard(page.url())) throw new Error("left the sign-in page");
+      await page.keyboard.insertText(text);
+    },
+    async submit(selector) {
+      const field = first(selector);
+      const mark = `s${Math.random().toString(36).slice(2)}`;
+      const found = await field.evaluate((el, [mark, words]) => {
+        const re = new RegExp(words, "i");
+        const shown = (b: Element) => !!(b as HTMLElement).offsetParent;
+        const label = (b: Element) => ((b as HTMLElement).innerText || (b as HTMLInputElement).value || "").trim();
+        const form = el.closest("form");
+        const inForm = form ? [...form.querySelectorAll('button, input[type="submit"], [role="button"]')].filter(shown) : [];
+        const anywhere = [...document.querySelectorAll('button, input[type="submit"], [role="button"]')].filter(shown);
+        const b = inForm.find((x) => re.test(label(x))) ?? inForm.find((x) => (x as HTMLButtonElement).type === "submit") ?? anywhere.find((x) => re.test(label(x)));
+        if (!b) return false;
+        b.setAttribute("data-tandesk-submit", mark);
+        return true;
+      }, [mark, SUBMIT_TEXT.source] as const);
+      if (found) {
+        const ok = await page.locator(`[data-tandesk-submit="${mark}"]`).click({ timeout: 3000 }).then(() => true, () => false);
+        if (ok) return;
+      }
+      await field.focus({ timeout: 3000 }).catch(() => {});
+      await page.keyboard.press("Enter");
+    },
+    async pickAccount(username) {
+      const accounts = page.locator("[data-identifier]").filter({ visible: true });
+      const n = Math.min(await accounts.count(), 10);
+      for (let i = 0; i < n; i++) {
+        if ((await accounts.nth(i).getAttribute("data-identifier"))?.toLowerCase() === username.toLowerCase()) {
+          await accounts.nth(i).click({ timeout: 3000 });
+          return true;
+        }
+      }
+      return false;
+    },
+    hasCookie: async (url, name) => (await page.context().cookies(url)).some((c) => c.name === name && !!c.value),
+  };
+}
+
+export function createSignIn(db: Db, core: Core, browser: BrowserApi, vault: Vault, makeTab: (page: Page) => LoginTab = playwrightTab) {
+  const running = new Set<string>();
+  const now = () => Date.now();
+  // An attempt cut off by a restart of the server is over; its password went with the process.
+  db.run("UPDATE signins SET status = 'failed', step = 'Tandesk restarted during the sign-in.', ended_at = ? WHERE status = 'running'", now());
+  const get = (id: string) => db.get<SignInRow>("SELECT * FROM signins WHERE id = ?", id);
+
+  /** Is this handoff still the owner's, live, with the owner driving? */
+  function live(handoffId: string) {
+    const h = core.getHandoff(handoffId);
+    return h?.status === "active" && core.getVm(h.vm)?.controller === "human";
+  }
+
+  /**
+   * Start one attempt. `username` and `password` are the plaintext the owner's device just opened;
+   * they go to the browser and nowhere else: not the database, not the activity log, not errors.
+   */
+  function start(handoffId: string, entryId: string, username: unknown, password: unknown) {
+    const h = core.getHandoff(handoffId);
+    if (!h || !live(handoffId)) throw new UserError("Open the handoff first: sign-in works while you have the desktop.");
+    const entry = vault.entry(entryId);
+    if (!entry) throw new UserError("No such vault entry.");
+    if (!entry.enabled) throw new UserError(`Sign-in to ${entry.label} is turned off in Settings.`);
+    if (typeof password !== "string" || !password || password.length > 1024) throw new UserError("The vault entry did not open to a password.");
+    if (typeof username !== "string" || username.length > 512) throw new UserError("The vault entry did not open to a username.");
+    if (running.has(h.vm)) throw new UserError("A sign-in is already running on this desktop.");
+    const tries = db.get<{ n: number }>("SELECT count(*) AS n FROM signins WHERE handoff = ?", h.id)!.n;
+    if (tries >= MAX_PER_HANDOFF) throw new UserError(`${MAX_PER_HANDOFF} sign-in attempts in this handoff. Finish in the live view.`);
+    const id = `sgn_${randomToken(9)}`;
+    db.run(
+      "INSERT INTO signins (id, vm, handoff, entry, label, status, step, started_at) VALUES (?, ?, ?, ?, ?, 'running', ?, ?)",
+      id, h.vm, h.id, entry.id, entry.label, "Opening the sign-in page…", now(),
+    );
+    core.log(h.vm, "you (vault)", "sign-in started", entry.label);
+    running.add(h.vm);
+    core.holdScreen(h.vm, true);
+    const platform = platformOf(entry);
+    const creds = { username, password };
+    const report = (step: string) => {
+      db.run("UPDATE signins SET step = ? WHERE id = ?", step, id);
+      core.changes.emit("change", "signins");
+    };
+    (async () => {
+      let outcome: { status: SignInRow["status"]; step: string };
+      try {
+        const tab = await openTab(h.vm, platform);
+        outcome = await runSteps(platform, creds, makeTab(tab), () => live(h.id), report);
+      } catch {
+        outcome = { status: "failed", step: "Could not open the sign-in page in the desktop's browser." };
+      }
+      creds.password = "";
+      creds.username = "";
+      await browser.clearPasswords(h.vm).catch(() => {});
+      core.log(h.vm, "you (vault)", `sign-in ${outcome.status.replace("_", " ")}`, entry.label);
+      running.delete(h.vm);
+      core.holdScreen(h.vm, false);
+      // The handoff ends before the attempt reads as done, so the owner's screen never sees it still open.
+      if (outcome.status === "signed_in" && live(h.id)) core.finishHandoff(h.id, `Signed in to ${entry.label} from the vault.`, "you (vault)");
+      db.run("UPDATE signins SET status = ?, step = ?, ended_at = ? WHERE id = ?", outcome.status, outcome.step, now(), id);
+      core.changes.emit("change", "signins");
+    })().catch((e) => console.warn("[signin]", e?.name ?? "error"));
+    return get(id)!;
+  }
+
+  /**
+   * The tab to sign in on: the current one if it already shows the platform's login host (reloaded,
+   * so no script put there earlier is still running when the password goes in), else a new tab.
+   */
+  async function openTab(vm: string, platform: Platform): Promise<Page> {
+    const current = await browser.page(vm);
+    if (mayTypeOn(platform, current.url())) {
+      await current.reload({ waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => {});
+      return current;
+    }
+    const tab = await browser.newTab(vm);
+    await tab.goto(platform.loginUrl, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => {});
+    return tab;
+  }
+
+  /** Which entries fit the page the desktop shows now, so the handoff can offer the right one first. */
+  async function suggest(vm: string) {
+    const url = await browser.page(vm).then((p) => p.url(), () => "");
+    return vault.entries().filter((e) => e.enabled).map((e) => {
+      const p = platformOf(e);
+      let host = "";
+      try {
+        host = new URL(url).hostname;
+      } catch {}
+      const match = !!host && (p.hosts.includes(host) || host === new URL(p.loginUrl).hostname || p.hosts.some((x) => host.endsWith(`.${x.split(".").slice(-2).join(".")}`)));
+      return { id: e.id, label: e.label, platform: e.platform, url: e.url, match };
+    }).sort((a, b) => Number(b.match) - Number(a.match));
+  }
+
+  return { start, get, suggest, running: (vm: string) => running.has(vm) };
+}
+
+export type SignIn = ReturnType<typeof createSignIn>;

@@ -1,0 +1,11 @@
+{
+  "name": "tandesk",
+  "owner": { "name": "jindraregal" },
+  "plugins": [
+    {
+      "name": "tandesk",
+      "source": "./plugin",
+      "description": "Durable named Linux desktops for Claude: browser, terminal, files, human takeover."
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Local forward proxy on 127.0.0.1:3128. The upstream (with its credentials) lives in a
+# root-only config file, never on the command line where `ps` would show it.
+if [ -s /etc/tandesk/gost.json ]; then
+  exec /usr/local/bin/gost -C /etc/tandesk/gost.json
+fi
+exec /usr/local/bin/gost -L "http://127.0.0.1:3128"

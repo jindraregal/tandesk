@@ -1,0 +1,39 @@
+#!/bin/sh
+# tandesk-firewall open|strict  (root; needs CAP_NET_ADMIN)
+#   always: Claude's user can't reach the screen (5900) or Chromium DevTools (9222), and can't
+#           stand in for them or the proxy (3128): what it sends from those ports is dropped.
+#   strict: only the local proxy may leave the box, so apps that ignore proxy
+#           settings fail instead of leaking the real IP.
+set -e
+# gVisor has no nftables; its netstack implements the legacy iptables interface.
+ipt=iptables; $ipt -S OUTPUT >/dev/null 2>&1 || ipt=iptables-legacy
+ip6t=ip6tables; $ip6t -S OUTPUT >/dev/null 2>&1 || ip6t=ip6tables-legacy
+# Refused connections fail at once with REJECT. Not under gVisor: there the process that tried
+# hangs for good, can't be killed, and the desktop's next sleep (docker pause) hangs with it.
+# DROP ends in an ordinary timeout instead.
+block=REJECT; case "$(uname -r)" in *gvisor*) block=DROP ;; esac
+$ipt -F OUTPUT
+$ipt -A OUTPUT -o lo -p tcp -m multiport --dports 5900,9222 -m owner --uid-owner tandesk -j "$block"
+# A listener of Claude's on one of these ports (taken while Xvnc, Chromium or gost restarts)
+# answers nobody, so no connection to it opens: not the control plane's, not Chromium's to its proxy.
+$ipt -A OUTPUT -o lo -p tcp -m multiport --sports 3128,5900,9222 -m owner --uid-owner tandesk -j "$block"
+if [ "$1" = strict ]; then
+  $ipt -A OUTPUT -o lo -j ACCEPT
+  $ipt -A OUTPUT -m owner --uid-owner tandesk -j "$block"
+  $ipt -A OUTPUT -m owner --uid-owner desk -j "$block"
+fi
+if $ip6t -F OUTPUT 2>/dev/null; then
+  $ip6t -A OUTPUT -o lo -p tcp -m multiport --dports 5900,9222 -m owner --uid-owner tandesk -j "$block"
+  $ip6t -A OUTPUT -o lo -p tcp -m multiport --sports 3128,5900,9222 -m owner --uid-owner tandesk -j "$block"
+  if [ "$1" = strict ]; then
+    $ip6t -A OUTPUT -o lo -j ACCEPT
+    $ip6t -A OUTPUT -m owner --uid-owner tandesk -j "$block"
+    $ip6t -A OUTPUT -m owner --uid-owner desk -j "$block"
+  fi
+elif [ "$1" = strict ] && [ -s /proc/net/if_inet6 ]; then
+  # IPv6 is up but can't be filtered, so apps could leave over it, around the proxy. Fail: the
+  # control plane then refuses the proxy switch. (The screen ports are IPv4-only, see tandesk.conf.)
+  echo "tandesk-firewall: IPv6 is on but ip6tables is not usable" >&2
+  exit 1
+fi
+echo "$1" > /etc/tandesk/egress

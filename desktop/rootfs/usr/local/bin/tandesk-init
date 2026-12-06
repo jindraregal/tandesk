@@ -1,0 +1,25 @@
+#!/bin/sh
+# Runs once per boot as root: DNS, X cookie for the desk user, then the firewall.
+# Docker's embedded DNS (127.0.0.11) is unreachable under gVisor: fall back to public resolvers.
+if grep -q '^nameserver 127.0.0.11' /etc/resolv.conf && ! timeout 3 getent hosts example.com >/dev/null 2>&1; then
+  printf 'nameserver %s\n' 1.1.1.1 8.8.8.8 > /etc/resolv.conf
+fi
+umask 077
+if [ ! -s /home/desk/.Xauthority ]; then
+  su desk -c "touch ~/.Xauthority && xauth -q add :1 . $(mcookie)"
+fi
+umask 022
+# Claude's files are readable for the screen user (file pickers, uploads); the desk's stay private.
+# Re-applied every boot so desktops created by older images get it too.
+chmod 755 /home/tandesk
+mkdir -p /home/tandesk/Shared/Downloads && chown tandesk:shared /home/tandesk/Shared /home/tandesk/Shared/Downloads && chmod 2775 /home/tandesk/Shared /home/tandesk/Shared/Downloads
+chmod 700 /home/desk
+# Sidebar bookmarks in the desk's file dialogs.
+bm=/home/desk/.config/gtk-3.0/bookmarks
+if [ ! -s "$bm" ]; then
+  mkdir -p "$(dirname "$bm")"
+  printf '%s\n' 'file:///home/tandesk/Shared Shared' 'file:///home/tandesk/Shared/Downloads Downloads' "file:///home/tandesk Claude's files" > "$bm"
+  chown -R desk:desk /home/desk/.config/gtk-3.0
+fi
+/usr/local/bin/tandesk-firewall "$(cat /etc/tandesk/egress 2>/dev/null || echo open)" \
+  && echo ok > /run/tandesk-firewall || echo failed > /run/tandesk-firewall

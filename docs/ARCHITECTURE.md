@@ -1,0 +1,330 @@
+# Architecture
+
+## Pieces
+
+| Piece | Where | Job |
+| --- | --- | --- |
+| Control plane | `server/src` (Node 24, TypeScript run directly, no build) | MCP endpoint, PWA API, Docker orchestration, approvals, push |
+| Desktop image | `desktop/` | Debian + Xvnc + Xfce + Chromium + gost, run by supervisord |
+| PWA | `ui/` (vanilla JS, no build) | Watch, take over, approve, files, notifications |
+| Plugin + skill | `plugin/` | Claude Code MCP config + workflow skill |
+
+`server/src`:
+
+- `main.ts`: wiring.
+- `config.ts`: env plus generated secrets (`/data/secrets.json`).
+- `tokens.ts`: API keys and where they were used.
+- `db.ts`: SQLite (`node:sqlite`) holding desktops, keys, approvals, handoffs, events and push subscriptions.
+- `docker.ts`: images, containers, exec, byte bridges, files.
+- `core.ts`: the rules (access, approvals, handoffs, who drives, housekeeping).
+- `mcp.ts`: the 26 tools and the server instructions.
+- `browser.ts`: Playwright over CDP through an exec bridge.
+- `desktop.ts`: scrot and xdotool.
+- `http.ts`: routes, cookies, security headers, the VNC WebSocket and signed file links.
+- `push.ts`: Web Push (VAPID).
+- `patching.ts`, `patching-rules.ts`: keeping desktops patched (see Patching).
+
+## How a desktop is reached
+
+The obvious design puts desktops and the control plane on one Docker network and talks HTTP/VNC/CDP
+over it. Tandesk doesn't. Every byte goes through the Docker API instead:
+
+- **Shell and files.** `docker exec` (files are streamed through `cat`, as the right user).
+- **VNC.** Xvnc listens on `127.0.0.1:5900` inside the desktop. For each viewer the server runs
+  `docker exec socat - TCP:127.0.0.1:5900` and splices it onto the browser's WebSocket.
+- **Chromium DevTools.** Chromium listens on `127.0.0.1:9222` (Chrome 136+ insists on loopback anyway).
+  The server opens a local TCP listener per desktop. Every connection to it becomes another exec
+  `socat` bridge, and Playwright `connectOverCDP`s to that listener.
+
+This buys three things:
+
+1. A desktop, which runs model-controlled code, has no route to the control plane or its Docker socket.
+2. Desktops run on their own bridge (`tandesk-vms`, ICC off). They reach the internet but not each
+   other or the compose stack.
+3. The control plane never joins extra networks, which avoids Traefik's "random network" bug on
+   multi-network containers in Coolify.
+
+## Access model
+
+- **API keys** (`tdk_…`) authenticate MCP clients. They are created in the app, stored as sha256,
+  and checked on every request, so a revoke is immediate and also closes that key's sessions. Each use
+  records IP (`cf-connecting-ip`), country, MCP client name/version and user agent per machine.
+
+- **Create.** `vm_create` needs only a valid MCP token. It returns a per-desktop **key** (`tdd_…`). Only
+  its sha256 is stored.
+- **Use.** Each desktop-scoped tool needs the key: either passed once per MCP session, or remembered
+  from `vm_create` / an approval in the same session. Keys survive server restarts and new
+  conversations, so Claude can write one into its notes and come back.
+- **Share.** `vm_request_access` creates a pending approval and sends a push. Approving it in the app
+  mints a new key, which the requester collects exactly once by polling. Parallel sessions on one
+  desktop each hold their own key, and the activity log shows which session did what.
+- **Delete.** Always an approval, even for the creator. Deleting revokes the desktop's keys, lets its
+  open requests lapse, withdraws approved keys nobody collected and cancels its handoffs.
+- **Names are reused, rights are not.** A new desktop with a deleted one's name starts clean: the old
+  home is removed first (creation fails if it can't be), a request made before the new desktop existed
+  can't be approved for it, and file links name the desktop they were made for by its creation time.
+- **Driving.** `vms.controller` is `agent` or `human`. While a human drives, every screen and
+  browser tool (screenshots and snapshots included) refuses with a message telling Claude to wait.
+  Shell and file tools keep working. A takeover with no open viewer hands itself back after 15 minutes.
+- **The owner.** One password (`ADMIN_PASSWORD`) signs the app in. The session cookie is signed,
+  HttpOnly, valid 30 days and tied to the password: change the password and every browser is
+  signed out. Wrong passwords are limited to 10 per address and 200 overall per 15 minutes; the
+  address comes from proxy headers (`cf-connecting-ip`, `x-forwarded-for`), so behind no proxy only
+  the overall limit holds. State-changing API calls need a custom header, which a cross-site form
+  can't send.
+- **Signed tokens.** Session cookies, handoff cookies and file links are HMAC-signed with one
+  server key. Each carries its type and is only accepted as that type, so a file link (which
+  Claude holds) is never a session.
+
+## Handoffs (captcha, login, 2FA)
+
+`request_human` mints a 32-byte random token (sha256 stored) and returns
+`PUBLIC_URL/h/<token>`. The link:
+
+- is valid for 30 minutes until first use;
+- is **redeemed atomically on first click** (`UPDATE … WHERE redeemed_at IS NULL`), which sets a
+  2-hour cookie scoped to that one handoff and desktop;
+- gives that browser the live view of that one desktop with input, plus a **Done** button and an
+  optional note for Claude. The live view is closed by the server when the handoff ends.
+
+The push notification never carries the token. It deep-links into the signed-in app
+(`/#/vm/<name>?handoff=<id>`).
+
+Known trade-offs: the model sees the link it shows you. A model that opened it itself would burn the
+single use, and you'd see "already used". So would a chat app that fetches links to preview them.
+That is acceptable for a personal tool. The safe path is the push.
+
+## Sign-in vault
+
+Passwords for sites a desktop needs (Google, Instagram, Lidl, or any other https sign-in page) can
+be kept in the app, so a handoff for a login is one tap instead of typing.
+
+- **Device keys.** Each browser that should open passwords sets itself up in Settings → Sign-in
+  vault. It makes two P-256 key pairs with WebCrypto as **non-extractable** (ECDH to open, ECDSA to
+  sign approvals) and stores them in IndexedDB. Only the public halves reach the server
+  (`vault_devices`). The first device is trusted at once. Every later one stays *pending* until an
+  approved device approves it: that device signs the new device's public keys with its ECDSA key
+  (the server checks the signature) and re-seals every entry for it. Both show a short fingerprint
+  of the new device's keys to compare. Knowing the app password is therefore not enough to add a
+  device that can read passwords.
+- **Sealing.** `ui/vault-crypto.js` seals `{username, password}` separately for each approved
+  device: an ephemeral ECDH key, HKDF-SHA-256, AES-GCM. The entry's id, platform, sign-in address
+  and the device id are the additional data, so a box copied onto another entry (one that signs
+  in somewhere else) no longer opens. The server stores only these boxes (`vault_sealed`) and
+  refuses an entry that is not sealed for exactly the approved devices.
+- **Signing in.** In an open handoff (the owner is driving), the app shows **Sign in to …**. The
+  tap opens the box on the device and posts the plaintext once to
+  `/api/handoffs/<id>/signin`. `signin.ts` types it into the desktop's Chromium over CDP and
+  keeps it in memory only: never in the database, the activity log, errors or the model's view.
+  It is typed only on the platform's own hosts over https (`vault.ts` `PLATFORMS`; for any other
+  site, exactly the host of the saved address). The tab is the current one if it is already on
+  that host, reloaded so no script put there earlier still runs, else a new tab with the sign-in
+  page. Username and password are typed at most once each; the password is dropped if the site
+  hasn't asked for it within 90 seconds.
+- **The model is out.** While a sign-in runs, the desktop's screen is held: every screen and
+  browser tool refuses, on top of the takeover lock of the handoff.
+- **2FA and captchas** stay with the owner in the live view. The sign-in only watches for success:
+  a cookie (Instagram `sessionid`), the tab leaving the sign-in hosts (Google, Lidl), or the
+  password form going away (other sites). Success ends the handoff with a note for Claude. After
+  5 minutes it stops watching; the handoff stays open.
+- **History.** `signins` keeps each attempt (when, desktop, entry, outcome, last step), never a
+  value. Each entry can be turned off; at most 3 attempts per handoff.
+
+## Residential proxies
+
+Every desktop runs gost on `127.0.0.1:3128`. Chromium (`--proxy-server`), shells (`http_proxy`
+in `/etc/profile.d`) and apt use it. `vm_set_proxy` rewrites the upstream and restarts gost only,
+so open tabs survive. Upstreams ("egress routes") live in the database: `PROXIES` seeds them, and
+the owner adds or changes them in Settings at runtime; desktops using a changed route switch
+immediately. The model only sees their names. A route can fall back to direct: gost marks a failed
+upstream down for a minute and retries the same request directly, so a desktop keeps its internet
+(with the server's IP) while, say, a home proxy is offline. The firewall stays strict either way:
+the direct leg is gost's own.
+
+Limits:
+
+- With no proxy set, apps that ignore proxy settings go direct. With one set, the firewall lets
+  only gost leave, so they fail instead. If IPv6 is up in the desktop and can't be filtered, the
+  switch to a proxy is refused.
+- Someone with a root shell in the desktop can read the upstream credentials.
+
+## Resource limits
+
+- **CPU and memory.** Each desktop has hard Docker limits for its size (small 1 CPU / 2 GB, medium 2 / 4,
+  large 4 / 8) and no swap. The control plane refuses to create or start a desktop when running
+  desktops would reserve more than `RESOURCE_CPU_PERCENT` / `RESOURCE_MEMORY_PERCENT` (default 30%)
+  of the host, so the sum of limits never exceeds the cap. Desktops have no restart policy: after a
+  host reboot they start one at a time on first use, through the same check.
+- **Disk.** With `DESKTOP_DISK_GB`, `/home` is a sparse ext4 image under `DESKTOP_STORAGE_DIR`
+  (`/var/lib/tandesk`), loop-mounted on the host by a short-lived privileged helper. Docker's local
+  volume driver can't loop-mount. A full disk fails writes inside that desktop only. The empty
+  mountpoint is immutable, so nothing reaches the host disk if the image isn't mounted.
+  `install_apps` refuses once the container's writable layer exceeds `DESKTOP_SYSTEM_DISK_GB`.
+- **The control plane's memory.** Nothing a desktop sends is held whole in memory: uploads stream
+  into the desktop (up to 1 GB, under a temporary name until complete), downloads stream out,
+  `exec` keeps the last 16 MB of each output stream, and `file_read` reads at most 8 MB.
+
+## Patching
+
+Desktops would otherwise freeze at the packages of their first build (the image tag is a hash of
+`desktop/`, so an existing tag is never rebuilt, and nothing upgrades apt inside a running desktop).
+`server/src/patching.ts` fixes that with one job, every `DESKTOP_IMAGE_REFRESH_HOURS` (default 24;
+first run 90 s after boot when overdue; `0` turns it off). It does one thing at a time and never
+holds up a tool call.
+
+- **Image.** A throwaway container from the current image runs `apt-get update && apt-get -s upgrade`.
+  Only if there is something to upgrade is the image rebuilt under the same tag with pull and no
+  cache (with `DESKTOP_IMAGE` it is re-pulled instead). The tag moves only when the build succeeds,
+  so a failed build keeps the old image; it is retried after an hour. The pin container
+  `tandesk-image-keep` follows the image *id*, not the tag name.
+- **Stopped desktops** are not touched. `docker.outdated()` also reports a container whose image id
+  differs from the current tag's, so the next start recreates it around the kept `/home`, proxy and
+  recorded packages (the same path as a changed runtime). A missing or still-building image is no
+  reason: the desktop starts on what it has.
+- **Running desktops** get `apt-get upgrade` in place as root (non-interactive, existing config
+  kept, niced, 25 min timeout, apt caches cleared). It is skipped while a tool call is in flight,
+  a human has taken over, a viewer is open or a handoff is pending (retried on the next run), and
+  when the desktop's system layer already exceeds `DESKTOP_SYSTEM_DISK_GB`. If Chromium was
+  upgraded it is restarted (clean quit, so cookies and tabs are saved; the policy restores the tabs)
+  only once the desktop has been quiet for 5 minutes and nobody is driving or watching, and only if
+  it was open.
+- **Sleeping desktops** are patched in the background 30 s after they wake. One that has slept for
+  more than `DESKTOP_ASLEEP_STOP_DAYS` (default 7) on an outdated image is stopped (after a clean
+  Chromium quit), so it moves to the new image on its next use.
+- **Where to look.** Per-desktop events (`patched`, `patch skipped`, `patch failed`,
+  `chromium restarted`, `stopped`, and `recreated ... image <old> → <new>` on the next start) and,
+  for the image, the pseudo-desktop `_image` (`checked`, `refreshed`, `refresh failed`) at
+  `GET /vms/_image/events`. Failures also go to the server log as `[patching] ...`.
+
+Not covered: things the Dockerfile downloads outside apt (gost), and software a human or Claude
+installed from other sources (pip, npm, AppImage).
+
+## gVisor
+
+With `DESKTOP_RUNTIME=runsc` desktops run under gVisor: a user-space kernel between the desktop and
+the host's, so an escape needs a gVisor bug and then a host bug. Host setup: install `runsc` and
+register it with Docker with iptables support (`sudo runsc install -- --net-raw` writes this entry),
+then reload dockerd (`kill -HUP`, running containers keep running):
+
+```json
+"runtimes": { "runsc": { "path": "/usr/bin/runsc", "runtimeArgs": ["--net-raw"] } }
+```
+
+Inside, the firewall uses `iptables-legacy` (gVisor has no nftables), and since Docker's embedded
+DNS isn't reachable from gVisor's netstack, the desktop falls back to public resolvers (1.1.1.1, 8.8.8.8).
+The firewall drops what it blocks instead of rejecting it: under gVisor a process whose connection
+is rejected hangs unkillably, and the desktop can then no longer be paused. The control plane
+writes the current firewall script into every desktop on its first use after a server start, so
+desktops from older images get this too.
+A desktop moves to a new runtime when it next starts or restarts: its container is rebuilt around
+the same `/home`.
+
+## State and portability
+
+All state is files in one host directory (`TANDESK_STATE_DIR`, default `/var/lib/tandesk`). The
+installer sets it on Linux with Docker Engine; under Docker Desktop, whose VM can't mount that host
+path, it keeps `data/` in the Docker volume `tandesk_tandesk-data` instead.
+
+- `data/`: SQLite (desktops, keys, approvals, events), `secrets.json` (signing key, VAPID keys).
+- `img/<vm>.img` (quota disk, with `DESKTOP_DISK_GB`) or `home/<vm>/` (plain directory): the
+  desktop's `/home`. Claude's files, the desk's Xfce settings and the Chromium profile live there.
+  Chromium uses `--password-store=basic`, so its cookies don't depend on a host keyring and logins
+  keep working on another machine.
+
+A container is disposable. When a desktop has none (host cleanup, a new machine), its first use
+recreates it around the same `/home`, re-applies its proxy and reinstalls the apt packages recorded
+from `install_apps`. Lost on the way: other changes to the system (anything installed with a root
+shell outside `install_apps`) and the in-memory state of a sleeping desktop.
+
+Power is explicit. The owner's live view never starts or wakes a desktop: it shows Start/Wake. Tool
+calls and handoff links start it, because then Claude or the human needs it.
+
+## Keeping what you type away from Claude
+
+A desktop has two Linux users:
+
+| | `desk` (uid 1001) | `tandesk` (uid 1000) |
+| --- | --- | --- |
+| Who | The screen: Xvnc, Xfce, Chromium | Claude's shell (`exec`, file tools) |
+| Home | `/home/desk`, mode 700: Chromium profile, cookies | `/home/tandesk`, with `~/Shared` (group `shared`) |
+| Screen and DevTools ports | Allowed | Blocked by iptables (owner match on 5900 and 9222), and a listener of its own there can't answer. Both listen on IPv4 loopback only |
+| X display | Trusted cookie | **Untrusted** cookie: its GUI apps draw windows, but the X SECURITY extension denies screen capture and input devices, so no keylogging |
+| Root | — | None. No sudo. `install_apps` runs apt as root for it. `as_root` and file access anywhere need the owner to turn **root** on for that desktop (app toggle, or a `vm_request_root` approval) |
+
+The control plane drives the screen (screenshots, xdotool, VNC, CDP) as `desk` through
+`docker exec`. Claude's tools never get that user. Other protections:
+
+- **Takeover lock.** While a human drives, every screen and browser tool refuses, including
+  screenshots and snapshots, so Claude never sees what is typed. On hand-back, password fields left
+  on any page are emptied.
+- **Uploads without file dialogs.** `browser_upload` reads each file with Claude's permissions, copies
+  it to a folder only the screen user can open, and sets the copies on the page's file input over CDP
+  (intercepting the chooser when a button opens it). So the browser can't be used to smuggle out the
+  screen user's files, also not by swapping a path for a link after a check. Copies older than a day
+  go at the next upload. Chromium policy also blocks `file:///home/desk`. Claude's home is readable
+  (not writable) for the screen user, so file pickers work.
+- **Nobody stands in for the screen or the proxy.** Claude's shell can't connect to the screen and
+  DevTools ports, but could listen on one of them, or on the proxy's 3128, while Xvnc, Chromium or
+  gost is down (a restart, a proxy change). The firewall drops what Claude's user sends from these
+  three ports, so no connection to such a listener opens: not the control plane's, not Chromium's to
+  its proxy. Each bridge the control plane opens also checks first that no listening socket on that
+  port belongs to Claude's user, and refuses if one does; where the kernel doesn't show socket owners
+  in `/proc/net/tcp`, that check lets the connection through and the firewall alone holds. A port
+  taken this way keeps its program from coming back until the desktop restarts.
+- **Key presses stay key presses.** Key combos for `desktop_action` must be key names joined by `+`.
+  xdotool would run a later argument such as `exec` or `type` as a command of its own.
+- **No saved passwords.** Chromium policy turns off the password manager and autofill. Downloads go
+  to `~/Shared/Downloads`, so Claude can work with downloaded files.
+- **Proxy credentials.** The upstream lives in a root-only gost config, never on a command line
+  where `ps` would show it.
+- **Strict egress with a proxy.** When a proxy is set, iptables lets only gost leave the box. Apps
+  that ignore proxy settings fail instead of leaking the real IP.
+- **Screenshots.** The control plane's screenshots are written in the screen user's home, not in
+  `/tmp`, so Claude's shell can't read the last one or redirect the next.
+- **A firewall that failed says so.** If the desktop's firewall did not come up at boot, the
+  desktop's activity log gets a `firewall failed` entry.
+- **No new privileges.** Desktops run with `no-new-privileges`: a setuid binary, whether shipped,
+  installed with `install_apps` or buggy, can't give Claude's user more rights.
+- **Docker socket.** The control plane talks to a filtering socket proxy (tecnativa) on an internal
+  network. Swarm, secrets, plugins, system and auth endpoints are denied, and the raw socket is
+  mounted read-only into the proxy alone. Desktops get `CAP_NET_ADMIN`, used only by their own root
+  at boot for the firewall. `DESKTOP_RUNTIME=runsc` runs desktops under gVisor if the host has it.
+- **The web app.** Every response carries a Content-Security-Policy that allows only the app's own
+  files (no inline script), so text from Claude that reached a page unescaped could not run. It
+  also sends `Referrer-Policy: no-referrer`, because handoff links, file links and `/mcp/<key>`
+  URLs carry their secret in the path. Push subscriptions must be https URLs, since the server sends
+  requests to them.
+
+What remains:
+
+- **The screen user's desktop is Claude's to drive.** The two users keep Claude's *shell* away from
+  the browser profile and the screen. They do not stop a Claude that drives the screen itself:
+  `desktop_action` types and clicks as the screen user, and that user's desktop has a terminal
+  (Ctrl+Alt+T), a file manager, launchers, file dialogs and Chromium's DevTools. Through them it
+  can run programs as the screen user, read the browser profile (cookies included), or leave a
+  helper running that watches the screen while you drive. A cooperative Claude has no reason to;
+  one steered by a prompt injection could. So treat a desktop as one trust zone: sign in only to
+  accounts you would let Claude act on, and keep sensitive accounts on their own desktop. Closing
+  this for real means a screen session that can launch nothing (a window manager and a locked-down
+  Chromium only), which changes the product and is not done.
+- **Session riding.** Claude can act as you on sites where you're logged in, because that is the
+  point. `browser_eval` can read what page JavaScript can read: non-HttpOnly cookies and
+  localStorage. Use a separate desktop for sensitive accounts.
+- **Vault passwords pass through the server.** To type a password into the desktop, the server
+  holds it in memory for seconds, as it does for what you type in the live view. Someone in control
+  of the server (or of the app's JavaScript it serves) at that moment gets the password you open
+  then; the stored boxes stay closed to them. A desktop already turned against you (see the first
+  point) can read a password typed into it, from the vault or by hand. Lose every device with a
+  key and the passwords must be saved again.
+- **Root mode.** Turning root on gives Claude everything above, including the profile. The app says so.
+- **Control-plane compromise.** The socket proxy still allows creating containers, so a compromised
+  control plane can reach the host. Keep API keys secret, revoke unused ones, and prefer a dedicated host.
+- **API keys are powerful.** Any API key can create desktops and run code in them, and sees the
+  names of all desktops. `/mcp/<key>` puts the key in a URL, where proxies may log it; use the
+  header form where the client allows it.
+- **Handoff links.** The model sees the link it shows you. Opening it itself gains nothing: it only
+  hands control to a "human" and burns the link.
+- **Chromium runs with `--no-sandbox`.** The container (and the `desk` user boundary) is the sandbox.
+- **Persistence.** `/home` outlives the container. Packages installed with apt live in the
+  container layer: they survive stop and start, and are reinstalled when the container is rebuilt
+  if they came from `install_apps`.

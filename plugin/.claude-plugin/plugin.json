@@ -1,0 +1,7 @@
+{
+  "name": "tandesk",
+  "version": "0.1.0",
+  "description": "Durable named Linux desktops for Claude: browser, terminal, files, human takeover.",
+  "author": { "name": "jindraregal" },
+  "license": "Apache-2.0"
+}

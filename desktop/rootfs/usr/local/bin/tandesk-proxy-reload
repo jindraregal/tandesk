@@ -1,0 +1,4 @@
+#!/bin/sh
+# Apply /etc/tandesk/gost.json (written by the control plane, root-only) and the egress mode.
+/usr/local/bin/tandesk-firewall "$1" || exit 1
+supervisorctl restart gost >/dev/null

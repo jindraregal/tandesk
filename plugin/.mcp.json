@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "tandesk": {
+      "type": "http",
+      "url": "${TANDESK_URL}/mcp",
+      "headers": { "Authorization": "Bearer ${TANDESK_TOKEN}" }
+    }
+  }
+}
