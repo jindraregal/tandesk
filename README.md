@@ -100,7 +100,10 @@ handoffs arrive as push notifications.
 for your devices' keys, and the server keeps only ciphertext. When Claude asks you to sign in, tap
 **Sign in to Google** (Instagram, Lidl, any other site) in the handoff: Tandesk types the password
 into the desktop's browser while Claude's screen tools are off, you do the 2FA, and the handoff ends
-by itself once you're in. Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#sign-in-vault).
+by itself once you're in. The handoff offers the sign-ins for the site open in the desktop first. For a
+site without built-in steps, Tandesk learns which fields and buttons to use the first time (with
+Claude if `ANTHROPIC_API_KEY` is set, which never sees a password or anything typed) and replays them
+after. Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#sign-in-vault).
 
 ## Run it
 
@@ -213,6 +216,8 @@ them with `docker compose up -d` in that directory.
 | `TANDESK_STATE_DIR` (compose) / `DESKTOP_STORAGE_DIR` | `/var/lib/tandesk` | Host directory with all state: `data/` (database, secrets) and every desktop's `/home`. Copy it to another machine to move everything, Chromium logins included. The installer sets it on Linux with Docker Engine; without it the installer's compose keeps `data/` in a Docker volume |
 | `VM_NETWORK` | `tandesk-vms` | Docker network of the desktops |
 | `VM_NETWORK_SUBNET` / `VM_NETWORK_GATEWAY` | Docker's choice | Fixed subnet (e.g. `10.0.16.0/24`) so host services, such as an upstream proxy, can bind to the gateway. Applied once no desktop is running |
+| `ANTHROPIC_API_KEY` | — | Optional. Claude then works out the sign-in steps of sites without built-in ones (Sign-in vault) from a summary of the page with nothing typed in it; without a key, fixed rules do. Requests allow Anthropic's server-side fallback model |
+| `SIGNIN_MODEL` | `claude-opus-5-5` | The model for that |
 
 ## Security model, briefly
 
@@ -249,7 +254,8 @@ Debian, TigerVNC, Xfce, Chromium, [noVNC](https://github.com/novnc/noVNC) (MPL-2
 [gost](https://github.com/go-gost/gost) (MIT), [Playwright](https://playwright.dev) (Apache-2.0),
 the [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) (MIT),
 [dockerode](https://github.com/apocas/dockerode) (Apache-2.0), [web-push](https://github.com/web-push-libs/web-push) (MPL-2.0),
-[ws](https://github.com/websockets/ws) (MIT). The GPL desktop components run as separate programs
+[ws](https://github.com/websockets/ws) (MIT), [tldts](https://github.com/remusao/tldts) (MIT), the
+[Anthropic TypeScript SDK](https://github.com/anthropics/anthropic-sdk-typescript) (Apache-2.0). The GPL desktop components run as separate programs
 inside the image; Tandesk's own code is Apache-2.0.
 
 ## Contributing

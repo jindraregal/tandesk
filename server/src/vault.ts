@@ -3,19 +3,23 @@
 // entry is sealed once per approved device (ECDH P-256 + HKDF + AES-GCM, done in ui/vault.js),
 // and a device's private keys never leave its browser (WebCrypto, non-extractable).
 import { createPublicKey, verify as verifySig } from "node:crypto";
+import { getDomain } from "tldts";
 import { randomToken } from "./crypto.ts";
 import type { Db } from "./db.ts";
 import { UserError } from "./core.ts";
 
 /**
- * How Tandesk signs in to one site. `hosts` are the only hosts a password from this platform is
- * ever typed on (https only). `signedIn` says how success shows: a cookie being set, the tab
- * leaving the login hosts, or (for any other site) the password form going away.
+ * How Tandesk signs in to one site. A password of a built-in platform is only ever typed on its
+ * `hosts` (https only); one of any other site on the https hosts of its registrable domain, its
+ * `site`, as its sign-in may move between them (from www.example.cz to login.example.cz, say).
+ * `signedIn` says how success shows for the built-in steps: a cookie being set, or the tab leaving
+ * the login hosts. Other sites follow learned steps, which watch for success themselves.
  */
 export type Platform = {
   name: string;
   loginUrl: string;
   hosts: string[];
+  site?: string;
   signedIn: { cookie: { url: string; name: string } } | { leaves: true } | { formGone: true };
 };
 
@@ -30,11 +34,16 @@ export function platformOf(entry: { platform: string; url: string | null }): Pla
   const known = PLATFORMS[entry.platform];
   if (known) return known;
   const u = new URL(entry.url ?? "");
-  return { name: u.hostname, loginUrl: u.href, hosts: [u.hostname], signedIn: { formGone: true } };
+  return { name: u.hostname, loginUrl: u.href, hosts: [u.hostname], site: siteOf(u.hostname), signedIn: { formGone: true } };
 }
 
-/** May a password of this platform be typed on a page at `url`? Exact host, https only. */
-export function mayTypeOn(platform: Platform, url: string): boolean {
+/** The registrable domain of a host ("login.example.co.uk" is on "example.co.uk"); an IP or a bare name stays as it is. */
+export function siteOf(host: string): string {
+  return getDomain(host, { allowPrivateDomains: true }) ?? host.toLowerCase();
+}
+
+/** Is `url` on one of the platform's own login hosts, over https? An attempt reuses a tab that is. */
+export function startsOn(platform: Platform, url: string): boolean {
   try {
     const u = new URL(url);
     return u.protocol === "https:" && platform.hosts.includes(u.hostname);
@@ -43,9 +52,35 @@ export function mayTypeOn(platform: Platform, url: string): boolean {
   }
 }
 
+/** May a password of this platform be typed on a page at `url`? Https only, on its hosts or its site. */
+export function mayTypeOn(platform: Platform, url: string): boolean {
+  if (startsOn(platform, url)) return true;
+  try {
+    const u = new URL(url);
+    return !!platform.site && u.protocol === "https:" && siteOf(u.hostname) === platform.site;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Is `url` the saved sign-in page itself: https, the same host and the same path (any query or hash)?
+ * A learned sign-in reuses the owner's tab only then; any other page of the site gets a new tab.
+ */
+export function onLoginPage(platform: Platform, url: string): boolean {
+  try {
+    const u = new URL(url);
+    const login = new URL(platform.loginUrl);
+    const path = (p: string) => p.replace(/\/+$/, "") || "/";
+    return u.protocol === "https:" && u.hostname === login.hostname && path(u.pathname) === path(login.pathname);
+  } catch {
+    return false;
+  }
+}
+
 export type DeviceRow = { id: string; name: string; enc_key: string; sign_key: string; status: "pending" | "approved"; created_at: number; approved_at: number | null; last_used_at: number | null };
 export type EntryRow = { id: string; platform: string; label: string; url: string | null; enabled: number; created_at: number; updated_at: number };
-export type SignInRow = { id: string; vm: string; handoff: string; entry: string | null; label: string; status: "running" | "signed_in" | "failed" | "cancelled"; step: string; started_at: number; ended_at: number | null };
+export type SignInRow = { id: string; vm: string; handoff: string; entry: string | null; label: string; status: "running" | "signed_in" | "submitted" | "failed" | "cancelled"; step: string; started_at: number; ended_at: number | null };
 
 const MAX_SEALED = 4096;
 

@@ -14,7 +14,7 @@ import { createHttp } from "../src/http.ts";
 import { createPush } from "../src/push.ts";
 import { createTokens } from "../src/tokens.ts";
 import { createSignIn, runSteps, PASSWORD_FIELD, USERNAME_FIELD, type LoginTab } from "../src/signin.ts";
-import { createVault, mayTypeOn, PLATFORMS, platformOf } from "../src/vault.ts";
+import { createVault, mayTypeOn, PLATFORMS, platformOf, siteOf, startsOn, onLoginPage } from "../src/vault.ts";
 // @ts-ignore: plain browser module, no types
 import * as vc from "../../ui/vault-crypto.js";
 
@@ -108,13 +108,20 @@ test("only an approved device can let a new one in", async () => {
   assert.throws(() => vault.sealedFor(entry.id, b.id), /no copy/);
 });
 
-test("passwords are typed only on the platform's own https hosts", () => {
+test("passwords are typed only on the platform's own https hosts, or any other site's own domain", () => {
   const g = PLATFORMS.google;
   assert.ok(mayTypeOn(g, "https://accounts.google.com/v3/signin/identifier"));
   for (const u of ["http://accounts.google.com/", "https://accounts.google.com.evil.example/", "https://evil.example/?accounts.google.com", "https://myaccount.google.com/", "javascript:alert(1)", "about:blank"]) assert.ok(!mayTypeOn(g, u), u);
   const other = platformOf({ platform: "other", url: "https://practice.example/login" });
   assert.ok(mayTypeOn(other, "https://practice.example/login?next=/"));
-  assert.ok(!mayTypeOn(other, "https://www.practice.example/login"));
+  // Another site's sign-in may move between the hosts of its registrable domain, never off it.
+  assert.ok(mayTypeOn(other, "https://www.practice.example/login"));
+  for (const u of ["http://www.practice.example/login", "https://practice.example.evil.test/", "https://evilpractice.example/", "https://evil.test/?practice.example", "about:blank"]) assert.ok(!mayTypeOn(other, u), u);
+  assert.ok(startsOn(other, "https://practice.example/x") && !startsOn(other, "https://www.practice.example/login"));
+  assert.equal(siteOf("login.bank.co.uk"), "bank.co.uk");
+  // A private suffix keeps each customer's site apart, and an IP is a site of its own.
+  assert.ok(!mayTypeOn(platformOf({ platform: "other", url: "https://alice.github.io/login" }), "https://bob.github.io/login"));
+  assert.ok(!mayTypeOn(platformOf({ platform: "other", url: "https://10.0.0.1/login" }), "https://10.0.0.2/login"));
 });
 
 test("sign-in types the username and password once each, then sees success", async () => {
@@ -185,7 +192,8 @@ test("over HTTP: sign in from a handoff, the handoff ends, and the password is s
   const core = createCore(config, db, docker, push);
   const vault = createVault(db);
   const site = fakeSite();
-  const browser = { page: async () => ({ url: () => "https://www.youtube.com/" }), newTab: async () => ({ goto: async () => {} }), clearPasswords: async () => {} } as any;
+  let shown = "https://www.youtube.com/";
+  const browser = { page: async () => ({ url: () => shown }), visiblePage: async () => ({ url: () => shown, reload: async () => {}, waitForLoadState: async () => {} }), peekUrl: async () => shown, newTab: async () => ({ goto: async () => {}, waitForLoadState: async () => {} }), clearPasswords: async () => {}, disconnect: async () => {} } as any;
   const signin = createSignIn(db, core, browser, vault, () => site.tab);
   const server = createHttp({ config, core, docker, desktop: {} as any, browser, push, tokens: createTokens(config, db), vault, signin });
   await new Promise<void>((res) => server.listen(0, "127.0.0.1", res));
@@ -211,7 +219,10 @@ test("over HTTP: sign in from a handoff, the handoff ends, and the password is s
   assert.equal((await call(`/api/handoffs/${h.id}/signin`, { entry: entry.id, username: "x", password: SECRET })).status, 400);
   core.activateHandoff(h.id);
   const offer = (await call(`/api/handoffs/${h.id}/signin`)).body;
-  assert.deepEqual(offer.entries.map((e: any) => e.id), [entry.id]);
+  assert.deepEqual([offer.host, offer.entries.map((e: any) => [e.id, e.match])], ["www.youtube.com", [[entry.id, false]]]);
+  // The entry is offered for any page of its site the owner has open.
+  shown = "https://mail.google.com/mail/u/0/";
+  assert.equal((await call(`/api/handoffs/${h.id}/signin`)).body.entries[0].match, true);
 
   // The device opens its box and sends the plaintext once.
   const sealed = (await call(`/api/vault/sealed/${entry.id}?device=${dev.id}`)).body;
@@ -226,13 +237,75 @@ test("over HTTP: sign in from a handoff, the handoff ends, and the password is s
   }
   assert.equal(a.status, "signed_in");
   assert.equal(core.getHandoff(h.id)!.status, "done");
+  // The handoff is over: nothing more is offered, and the app stops asking.
+  const after = (await call(`/api/handoffs/${h.id}/signin`)).body;
+  assert.deepEqual([after.ended, after.entries, after.attempts.map((x: any) => x.status)], [true, [], ["signed_in"]]);
   assert.match(core.getHandoff(h.id)!.note!, /Signed in to Google/);
   assert.equal(core.getVm("desk1")!.controller, "agent");
   assert.equal(site.typed.find((t) => t.selector === PASSWORD_FIELD)?.text, SECRET);
 
   // Nowhere to be found: history, activity log, the database files.
-  assert.ok(!JSON.stringify((await call("/api/vault")).body).includes(SECRET));
+  const vaultView = (await call("/api/vault")).body;
+  assert.ok(!JSON.stringify(vaultView).includes(SECRET));
+  assert.deepEqual(vaultView.recipes, []);
+  // Forgetting learned steps takes any domain, percent-encoded; one never learned is not found.
+  const forget = (domain: string) => fetch(`${base}/api/vault/recipes/${domain}`, { method: "DELETE", headers: { cookie, "x-tandesk": "1" } }).then((r) => r.status);
+  assert.deepEqual([await forget("example.com"), await forget("b%C3%BCcher.example"), await forget("%E0%A4%A")], [404, 404, 400]);
   assert.ok(!JSON.stringify(core.events("desk1")).includes(SECRET));
   db.raw.exec("PRAGMA wal_checkpoint(FULL)");
   for (const f of ["tandesk.db", "tandesk.db-wal"].map((f) => join(dataDir, f)).filter(existsSync)) assert.ok(!readFileSync(f).includes(SECRET), f);
+});
+
+test("only the saved sign-in page itself is reused: https, the same host and path", () => {
+  const bank = platformOf({ platform: "other", url: "https://identita.banka.example/prihlaseni" });
+  for (const url of ["https://identita.banka.example/prihlaseni", "https://identita.banka.example/prihlaseni/?lang=cs#ib"]) assert.equal(onLoginPage(bank, url), true, url);
+  for (const url of ["https://identita.banka.example/ib/prevod", "https://www.identita.banka.example/prihlaseni", "http://identita.banka.example/prihlaseni", "about:blank", "nonsense"])
+    assert.equal(onLoginPage(bank, url), false, url);
+});
+
+test("a learned sign-in reuses the owner's tab only on its saved page, and a hung browser is cut off", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "tandesk-signin-"));
+  const config = loadConfig({ DATA_DIR: dataDir, ADMIN_PASSWORD: PASSWORD, PUBLIC_URL: "https://tandesk.test" });
+  const db = openDb(config.dataDir);
+  closers.push(() => db.raw.close());
+  const docker = { image: { state: "ready" }, states: async () => new Map(), hostResources: async () => ({ cpus: 4, memoryBytes: 8 * 1024 ** 3 }) } as any;
+  const core = createCore(config, db, docker, createPush(config, db));
+  const vault = createVault(db);
+  let shown = "";
+  const did: string[] = [];
+  const load = async () => void did.push("load");
+  const browser = {
+    visiblePage: async () => ({ url: () => shown, reload: async () => void did.push("reload"), waitForLoadState: load }),
+    newTab: async () => (did.push("new tab"), { goto: async (url: string) => void did.push(`goto ${url}`), waitForLoadState: load }),
+    clearPasswords: async () => {},
+    disconnect: async () => void did.push("disconnect"),
+  } as any;
+  // Every call on the page hangs, as on a frozen tab.
+  const hang = () => new Promise<never>(() => {});
+  const tab = { url: () => "https://bank.example/prihlaseni", closed: () => false, summary: hang, state: hang, info: hang, fill: hang, click: hang, enter: hang };
+  const signin = createSignIn(db, core, browser, vault, undefined, { makeLearnTab: () => tab, limitMs: 100 });
+  db.run("INSERT INTO vault_entries (id, platform, label, url, enabled, created_at, updated_at) VALUES ('ent_bank00001', 'other', 'Bank', 'https://bank.example/prihlaseni', 1, 0, 0)");
+  db.run("INSERT INTO vms (name, size, controller, created_by, created_at, last_active_at) VALUES ('desk1', 'small', 'agent', 'test', 0, 0)");
+  const h = await core.requestHuman({ sessionId: "s", label: "claude" }, "desk1", "Sign in to the bank");
+  core.activateHandoff(h.id);
+  const attempt = async (url: string) => {
+    shown = url;
+    did.length = 0;
+    let a = signin.start(h.id, "ent_bank00001", "alice.novak", SECRET);
+    for (let i = 0; i < 100 && a.status === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      a = signin.get(a.id)!;
+    }
+    return a;
+  };
+
+  // Another page of the bank, a payment form say, is left alone: the sign-in page opens in a new tab.
+  const a = await attempt("https://bank.example/ib/platba");
+  assert.deepEqual([a.status, a.step], ["failed", "The sign-in took too long, so Tandesk stopped it. Finish in the live view."]);
+  assert.deepEqual(did, ["new tab", "goto https://bank.example/prihlaseni", "load", "disconnect"]);
+  assert.equal(signin.running("desk1"), false);
+  assert.equal(core.getHandoff(h.id)!.status, "active");
+  // The saved page itself, with a query of its own, is reloaded and used.
+  await attempt("https://bank.example/prihlaseni/?lang=cs");
+  assert.deepEqual(did, ["reload", "load", "disconnect"]);
 });

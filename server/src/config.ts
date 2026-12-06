@@ -107,6 +107,9 @@ export function loadConfig(env = process.env) {
     /** A desktop asleep this many days on an outdated image is stopped, so it moves to the new image on next use. 0 = never. */
     asleepStopDays: Number(env.DESKTOP_ASLEEP_STOP_DAYS ?? 7),
     contact: env.VAPID_CONTACT ?? "mailto:admin@localhost",
+    /** With an Anthropic API key, Claude works out the sign-in steps of sites without built-in ones (autologin.ts). */
+    anthropicApiKey: env.ANTHROPIC_API_KEY || undefined,
+    signinModel: env.SIGNIN_MODEL || "claude-opus-5-5",
     secrets,
     saveSecrets,
     generated,

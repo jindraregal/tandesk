@@ -16,6 +16,8 @@ services:
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
       # Optional: seeds API keys once ("name:token,…"). Normally you create keys in the app.
       - MCP_TOKENS=${MCP_TOKENS:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - SIGNIN_MODEL=${SIGNIN_MODEL:-}
       # name=url pairs, ';'-separated, e.g. "res-de=http://user:pass@gate.example.com:7000"
       - PROXIES=${PROXIES:-}
       - DEFAULT_SIZE=${DEFAULT_SIZE:-medium}

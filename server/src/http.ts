@@ -245,14 +245,17 @@ export function createHttp(ctx: Ctx) {
     }
 
     // Sign-in from the vault, for whoever holds this handoff. The ciphertext is useless without a
-    // device key, and a password posted here is only ever typed on the platform's own hosts.
+    // device key, and a password posted here is only ever typed on the platform's own site.
     if ((m = path.match(/^\/handoffs\/([\w-]+)\/signin$/))) {
       if (!admin && handoff?.id !== m[1]) throw new HttpError(401, "unauthorized");
       const h = core.getHandoff(m[1]);
       if (!h) throw new HttpError(404, "not found");
       if (method === "GET") {
         const attempts = vault.history(100).filter((a) => a.handoff === h.id);
-        return send(res, 200, { entries: await signin.suggest(h.vm), attempts, running: signin.running(h.vm) });
+        // An ended handoff offers nothing more; `ended` tells the app to stop asking.
+        if (h.status !== "pending" && h.status !== "active") return send(res, 200, { entries: [], host: "", attempts, running: signin.running(h.vm), ended: true });
+        const offer = await signin.suggest(h.vm);
+        return send(res, 200, { entries: offer.entries, host: offer.host, attempts, running: signin.running(h.vm), ended: false });
       }
       if (method === "POST") {
         const b = await jsonBody(req);
@@ -302,7 +305,18 @@ export function createHttp(ctx: Ctx) {
         entries: vault.entries(),
         history: vault.history(),
         platforms: Object.entries(PLATFORMS).map(([id, p]) => ({ id, name: p.name, hosts: p.hosts })),
+        recipes: signin.recipes.list(),
       });
+    }
+    if ((m = path.match(/^\/vault\/recipes\/([^/]+)$/)) && method === "DELETE") {
+      let domain: string;
+      try {
+        domain = decodeURIComponent(m[1]);
+      } catch {
+        throw new HttpError(400, "bad domain");
+      }
+      if (!signin.recipes.forget(domain)) throw new HttpError(404, "not found");
+      return send(res, 200, { ok: true });
     }
     if (path === "/vault/devices" && method === "POST") {
       const b = await jsonBody(req);

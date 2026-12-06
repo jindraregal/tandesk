@@ -8,6 +8,7 @@ import { createHttp } from "./http.ts";
 import { createPatching } from "./patching.ts";
 import { createPush } from "./push.ts";
 import { createSignIn } from "./signin.ts";
+import { claudePlanner } from "./autologin.ts";
 import { createTokens } from "./tokens.ts";
 import { createVault } from "./vault.ts";
 
@@ -23,12 +24,14 @@ core.onBeforeStop((vm) => browser.shutdown(vm));
 const patching = createPatching(config, db, docker, core, browser);
 core.onWake((vm) => patching.onWake(vm));
 const vault = createVault(db);
-const signin = createSignIn(db, core, browser, vault);
+const planner = config.anthropicApiKey ? claudePlanner({ apiKey: config.anthropicApiKey, model: config.signinModel }) : undefined;
+const signin = createSignIn(db, core, browser, vault, undefined, { planner });
 const server = createHttp({ config, core, docker, desktop, browser, push, tokens, vault, signin });
 
 server.listen(config.port, "0.0.0.0", () => {
   console.log(`[tandesk] listening on :${config.port} — ${config.publicUrl}`);
   console.log(`[tandesk] MCP endpoint: ${config.publicUrl}/mcp — create API keys in the app (Settings → API keys)`);
+  console.log(`[tandesk] learned sign-in: ${planner ? `Claude (${config.signinModel}) with the rules as fallback` : "rules only (no ANTHROPIC_API_KEY)"}`);
   if (config.generated.length) {
     console.log("[tandesk] Generated on first boot (shown once):");
     for (const line of config.generated) console.log(`           ${line}`);

@@ -109,6 +109,47 @@ export function createBrowser(docker: DockerApi) {
     return p;
   }
 
+  /**
+   * The tab the owner sees in the live view: the selected one when it is visible, else the first
+   * visible one, else the one tools act on. Unlike page(), it brings no tab to the front.
+   */
+  async function visiblePage(vm: string): Promise<Page> {
+    const s = await session(vm);
+    const all = pages(s);
+    const shown = await shownOf(all);
+    if (all[s.current] && shown[s.current]) return all[s.current];
+    const i = shown.indexOf(true);
+    return i >= 0 ? all[i] : page(vm);
+  }
+
+  /** Which tabs are on screen; one that doesn't answer within a second counts as hidden. */
+  function shownOf(all: Page[]): Promise<boolean[]> {
+    return Promise.all(
+      all.map((p) => Promise.race([p.evaluate(() => document.visibilityState === "visible").catch(() => false), new Promise<boolean>((r) => setTimeout(() => r(false), 1000))])),
+    );
+  }
+
+  /**
+   * The address of the tab visiblePage() would pick, or "" when Chromium isn't running. It only
+   * looks: it doesn't start Chromium, open a tab or bring one to the front, so it is safe to poll.
+   */
+  async function peekUrl(vm: string): Promise<string> {
+    try {
+      let s = sessions.get(vm);
+      if (!s?.browser.isConnected()) {
+        if (!(await cdpVersion(vm))) return "";
+        s = await session(vm);
+      }
+      const all = pages(s);
+      const shown = await shownOf(all);
+      const i = shown.indexOf(true);
+      const p = all[s.current] && shown[s.current] ? all[s.current] : i >= 0 ? all[i] : (all[s.current] ?? all[all.length - 1]);
+      return p?.url() ?? "";
+    } catch {
+      return "";
+    }
+  }
+
   async function pageInfo(p: Page) {
     const captcha = p.frames().some((f) => CAPTCHA.test(f.url())) || CAPTCHA.test(p.url());
     return {
@@ -236,7 +277,7 @@ export function createBrowser(docker: DockerApi) {
     await disconnect(vm);
   }
 
-  return { page, pageInfo, snapshot, tabs, selectTab, newTab, closeTab, upload, clearPasswords, disconnect, shutdown };
+  return { page, visiblePage, peekUrl, pageInfo, snapshot, tabs, selectTab, newTab, closeTab, upload, clearPasswords, disconnect, shutdown };
 }
 
 export type BrowserApi = ReturnType<typeof createBrowser>;

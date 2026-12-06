@@ -109,6 +109,13 @@ export async function renderVault(el, { toast, confirmButton, action }) {
       </form>` : ""}
       ${hist.length ? `<div class="stack" style="border-top:1px solid var(--line);padding-top:8px"><b class="small">Recent sign-ins</b>
         <ul class="list">${hist.map((h) => `<li><span class="small muted" style="flex:none;width:72px">${ago(h.started_at)}</span><span class="grow"><b>${esc(h.label)}</b> on ${esc(h.vm)} · ${esc(h.status.replace("_", " "))}<div class="small muted">${esc(h.step)}</div></span></li>`).join("")}</ul></div>` : ""}
+      ${v.recipes?.length ? `<div class="stack" style="border-top:1px solid var(--line);padding-top:8px"><b class="small">Learned sign-in steps</b>
+        <div class="small muted">For sites without built-in steps, Tandesk works out which fields and buttons to use and keeps them here, never what was typed. If a site's sign-in keeps failing, forget its steps.</div>
+        ${v.recipes.map((r) => `<div class="row">
+          <span class="grow ellipsis"><b>${esc(r.domain)}</b><div class="small muted">${Number(r.steps)} steps, ${r.source === "claude" ? "worked out by Claude" : "found by rules"} · used ${Number(r.runs)}×${r.fails ? ` · relearned ${Number(r.fails)}×` : ""}${r.last_ok_at ? ` · last signed in ${ago(r.last_ok_at)}` : ""}</div></span>
+          <button data-forget="${esc(r.domain)}">Forget</button>
+        </div>`).join("")}
+      </div>` : ""}
     </div>`;
 
   for (const f of el.querySelectorAll("[data-fp]")) {
@@ -141,6 +148,11 @@ export async function renderVault(el, { toast, confirmButton, action }) {
     await call(`/vault/entries/${c.dataset.on}/enabled`, { method: "POST", body: { on: c.checked } });
     toast(c.checked ? "Sign-in on" : "Sign-in off");
   })));
+  el.querySelectorAll("[data-forget]").forEach((b) => confirmButton(b, "Press again to forget", async () => {
+    await call(`/vault/recipes/${encodeURIComponent(b.dataset.forget)}`, { method: "DELETE" });
+    toast("Forgotten");
+    renderVault(el, { toast, confirmButton, action });
+  }));
   el.querySelectorAll("[data-del-entry]").forEach((b) => confirmButton(b, "Press again to delete", async () => {
     await call(`/vault/entries/${b.dataset.delEntry}`, { method: "DELETE" });
     toast("Deleted");
@@ -183,14 +195,20 @@ export async function renderVault(el, { toast, confirmButton, action }) {
 
 // ---- in a handoff: "Sign in to …" --------------------------------------------
 
+/** The one panel following each sign-in attempt: a panel mounted again (the page re-rendered) takes over. */
+const followers = new Map();
+
 /**
- * Sign-in buttons for one handoff. `onDone` runs when a sign-in succeeded and the server ended
- * the handoff. Renders nothing when the vault is empty.
+ * Sign-in buttons for one handoff. The saved sign-ins for the site open in the desktop's browser come
+ * first; the others are folded away. While nothing runs it follows the desktop, so opening a site's
+ * sign-in page there brings up its button. `onDone` runs when a sign-in succeeded and the server
+ * ended the handoff. Renders nothing when the vault is empty.
  */
 export async function mountSignIn(el, handoffId, { toast, onDone, settingsLink = true }) {
+  const path = `/handoffs/${encodeURIComponent(handoffId)}/signin`;
   let data;
   try {
-    data = await call(`/handoffs/${encodeURIComponent(handoffId)}/signin`);
+    data = await call(path);
   } catch {
     return;
   }
@@ -200,32 +218,111 @@ export async function mountSignIn(el, handoffId, { toast, onDone, settingsLink =
     el.innerHTML = `<div class="small muted">Sign in from the vault: set up this device${settingsLink ? ` in <a href="#/settings">Settings → Sign-in vault</a>` : " in the Tandesk app (Settings → Sign-in vault)"} first.</div>`;
     return;
   }
-  el.innerHTML = `<div class="row" style="flex-wrap:wrap;gap:8px">${data.entries.map((e, i) => `<button data-sign="${esc(e.id)}" class="${i === 0 && e.match ? "primary" : ""}">Sign in to ${esc(e.label)}</button>`).join("")}</div><div class="small muted" id="sign-step"></div>`;
-  const stepEl = el.querySelector("#sign-step");
-  el.querySelectorAll("[data-sign]").forEach((b) => b.addEventListener("click", async () => {
-    const entry = data.entries.find((e) => e.id === b.dataset.sign);
-    el.querySelectorAll("[data-sign]").forEach((x) => (x.disabled = true));
+  let busy = false;
+  let step = "";
+  let view = "";
+  const viewOf = (d) => JSON.stringify([d.host, d.entries.map((e) => [e.id, e.label, e.match])]);
+  const say = (s) => {
+    step = s ?? "";
+    const out = el.querySelector("#sign-step");
+    if (out) out.textContent = step;
+  };
+  const lock = (on) => el.querySelectorAll("[data-sign]").forEach((b) => (b.disabled = on));
+
+  function render() {
+    view = viewOf(data);
+    const open = el.querySelector("#sign-more")?.open ?? false;
+    const q = el.querySelector("#sign-filter")?.value ?? "";
+    const matched = data.entries.filter((e) => e.match);
+    const rest = data.entries.filter((e) => !e.match);
+    const button = (e, primary) => `<button data-sign="${esc(e.id)}" data-q="${esc(`${e.label} ${e.url ?? ""}`.toLowerCase())}"${primary ? ` class="primary"` : ""}>Sign in to ${esc(e.label)}</button>`;
+    el.innerHTML = `<div class="stack">
+      ${matched.length
+        ? `<div class="row">${matched.map((e, i) => button(e, i === 0)).join("")}</div>`
+        : `<div class="small muted">${data.host ? `No saved sign-in for ${esc(data.host)}. ` : ""}Open the site's sign-in page in the desktop and your saved sign-in shows up here.</div>`}
+      ${rest.length ? `<details id="sign-more"${open ? " open" : ""}><summary class="small">${matched.length ? "Other" : "All"} saved sign-ins (${rest.length})</summary>
+        <div class="stack" style="margin-top:8px">
+          ${rest.length > 6 ? `<input id="sign-filter" type="search" placeholder="Filter by name or site" autocomplete="off" spellcheck="false" value="${esc(q)}">` : ""}
+          <div class="row" id="sign-rest">${rest.map((e) => button(e, false)).join("")}</div>
+        </div>
+      </details>` : ""}
+      <div class="small muted" id="sign-step"></div>
+    </div>`;
+    say(step);
+    const filter = el.querySelector("#sign-filter");
+    const apply = () => {
+      const v = filter.value.trim().toLowerCase();
+      for (const b of el.querySelectorAll("#sign-rest [data-sign]")) b.hidden = !!v && !b.dataset.q.includes(v);
+    };
+    filter?.addEventListener("input", apply);
+    if (filter) apply();
+    el.querySelectorAll("[data-sign]").forEach((b) => b.addEventListener("click", () => signIn(data.entries.find((e) => e.id === b.dataset.sign))));
+    lock(busy);
+  }
+
+  async function follow(a, label) {
+    const id = a.id;
+    const token = {};
+    followers.set(id, token);
+    const mine = () => el.isConnected && followers.get(id) === token;
     try {
-      stepEl.textContent = "Opening the password on this device…";
-      let secret = await openEntry(entry, me);
-      const attempt = await call(`/handoffs/${encodeURIComponent(handoffId)}/signin`, { method: "POST", body: { entry: entry.id, username: secret.username, password: secret.password } });
-      secret = null;
-      for (let a = attempt; ; ) {
-        stepEl.textContent = a.step;
+      while (mine()) {
+        say(a.step);
         if (a.status !== "running") {
+          // "submitted": the details went in but the site shows no sign of it; its step says what to check.
           if (a.status === "signed_in") {
-            toast(`Signed in to ${entry.label}`);
+            toast(`Signed in to ${label}`);
             onDone?.();
           }
-          break;
+          return;
         }
         await new Promise((r) => setTimeout(r, 1000));
-        a = await call(`/signins/${a.id}`);
+        a = await call(`/signins/${encodeURIComponent(id)}`);
       }
-    } catch (err) {
-      stepEl.textContent = /operation|decrypt/i.test(err.message) ? "This device could not open that password (it was saved for other devices or changed). Save it again in Settings." : err.message;
     } finally {
-      el.querySelectorAll("[data-sign]").forEach((x) => (x.disabled = false));
+      if (followers.get(id) === token) followers.delete(id);
     }
-  }));
+  }
+
+  async function run(work) {
+    busy = true;
+    lock(true);
+    try {
+      await work();
+    } catch (err) {
+      say(/operation|decrypt/i.test(err.message) ? "This device could not open that password (it was saved for other devices or changed). Save it again in Settings." : err.message);
+    } finally {
+      busy = false;
+      lock(false);
+    }
+  }
+
+  function signIn(entry) {
+    if (busy || !entry) return;
+    run(async () => {
+      say("Opening the password on this device…");
+      let secret = await openEntry(entry, me);
+      const attempt = await call(path, { method: "POST", body: { entry: entry.id, username: secret.username, password: secret.password } });
+      secret = null;
+      await follow(attempt, entry.label);
+    });
+  }
+
+  render();
+  // A sign-in already running for this handoff (the page was reloaded, say) is followed, not started again.
+  const live = data.attempts?.find((a) => a.status === "running");
+  if (live) run(() => follow(live, live.label));
+
+  const timer = setInterval(async () => {
+    if (!el.isConnected) return clearInterval(timer);
+    if (busy || document.hidden || document.activeElement === el.querySelector("#sign-filter")) return;
+    try {
+      const next = await call(path);
+      if (next.ended) return clearInterval(timer);
+      if (!busy && el.isConnected && viewOf(next) !== view) {
+        data = next;
+        render();
+      }
+    } catch {}
+  }, 3000);
 }

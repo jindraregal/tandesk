@@ -116,17 +116,58 @@ be kept in the app, so a handoff for a login is one tap instead of typing.
   tap opens the box on the device and posts the plaintext once to
   `/api/handoffs/<id>/signin`. `signin.ts` types it into the desktop's Chromium over CDP and
   keeps it in memory only: never in the database, the activity log, errors or the model's view.
-  It is typed only on the platform's own hosts over https (`vault.ts` `PLATFORMS`; for any other
-  site, exactly the host of the saved address). The tab is the current one if it is already on
-  that host, reloaded so no script put there earlier still runs, else a new tab with the sign-in
-  page. Username and password are typed at most once each; the password is dropped if the site
-  hasn't asked for it within 90 seconds.
+  It is typed only over https, on the platform's own hosts (`vault.ts` `PLATFORMS`) or, for any
+  other site, on the saved address's site: its registrable domain by the Public Suffix List
+  (`tldts`), so the `www.` and `login.` hosts of one bank count, while another `github.io` page
+  or another IP address doesn't. The owner's current tab is reused only when it shows the sign-in
+  page itself (a built-in platform's login host; for another site, the saved address's host and
+  path), reloaded so no script put there earlier still runs. Any other page, a bank's payment form
+  say, is left alone: the sign-in page opens in a new tab and is read once it has loaded. Username
+  and password are typed at most once each; the password is dropped if the site hasn't asked for
+  it within 90 seconds. Right before typing, the server checks again that the handoff is live and
+  that the focused field is the one meant; afterwards, that the text landed there and only there.
+  If the page moved it, Tandesk clears it from every field and stops.
+- **Offered by the open page.** The handoff first shows the sign-ins saved for the site in the
+  desktop's visible tab (same registrable domain), with the rest folded away. While nothing runs it
+  follows the desktop every few seconds, so opening a bank's sign-in page brings up its button.
+  Following only looks: it never starts Chromium or brings a tab forward, and it stops when the
+  handoff ends.
+- **Learned steps for other sites.** Built-in platforms have fixed steps. For any other site,
+  `autologin.ts` works the steps out from the page and keeps them per site (`signin_recipes`):
+  which fields and buttons, as CSS locators, never a value. Later attempts replay them without
+  planning. If a step is missing (the page changed), that is counted and the steps are worked out
+  again. Settings → Sign-in vault lists them; each site's can be forgotten.
+  - *The planner* is Claude when `ANTHROPIC_API_KEY` is set (`SIGNIN_MODEL`, at most 6 calls per
+    attempt to the Anthropic API), otherwise fixed rules, which also take over when a call fails or
+    is declined. It gets a summary of the page: the visible inputs, buttons and links (kind, type,
+    id, name, autocomplete, label, short text, link host), headings, alerts, and the address
+    without query or fragment. Nothing typed is in it: `pageOp` never reads an input's value (a
+    test checks its source), and the password, the username and its parts (an address's local part
+    and its words), e-mail addresses and runs of 4+ digits are replaced before the summary leaves
+    the server, with locators holding any of them dropped. Claude answers with element numbers from
+    the summary.
+  - *What a plan can do* is checked by the server, whoever made it: the username goes only into a
+    text input and the password only into a password input, each once. Clicks hit only buttons and
+    links on the same site, at most 8: a sign-in or continue button (`signInButton`), a banner's
+    own close or reject button, a notice's OK. Never a password reset, sign-in help, registration,
+    sign-out, cancel, payment, order, transfer, deletion or another provider's sign-in (`refused`).
+    Cookie banners are closed by rejecting optional cookies where the banner offers it.
+  - *Done* is judged carefully. After the details are sent, a code or app-approval prompt is passed
+    on to the owner and waited for. Success needs evidence: a new page with no password field and
+    no such prompt that offers a way to sign out, in three checks in a row. An error the site shows
+    after sending, or a password field still there 15 seconds after sending, fails the attempt, and
+    the password is not typed again. Anything less clear (a form that only goes away, a page that
+    stays ambiguous) ends it as *submitted*: the owner checks the live view, and the handoff stays
+    open. Kept steps count as working (`last_ok_at`) only after a confirmed sign-in.
 - **The model is out.** While a sign-in runs, the desktop's screen is held: every screen and
-  browser tool refuses, on top of the takeover lock of the handoff.
+  browser tool refuses, on top of the takeover lock of the handoff. Ending the handoff (Done, or
+  any other way) stops a running sign-in before its next step.
 - **2FA and captchas** stay with the owner in the live view. The sign-in only watches for success:
-  a cookie (Instagram `sessionid`), the tab leaving the sign-in hosts (Google, Lidl), or the
-  password form going away (other sites). Success ends the handoff with a note for Claude. After
-  5 minutes it stops watching; the handoff stays open.
+  a cookie (Instagram `sessionid`), the tab leaving the sign-in hosts (Google, Lidl), or, for
+  other sites, as described under learned steps. Success ends the handoff with a note for Claude.
+  After 5 minutes it stops watching; the handoff stays open. A learned sign-in gives each browser
+  call 15 seconds, and any attempt still running a minute past its 5 minutes is cut off together
+  with the DevTools connection, so a call left hanging can't type later. Closing the tab ends it.
 - **History.** `signins` keeps each attempt (when, desktop, entry, outcome, last step), never a
   value. Each entry can be turned off; at most 3 attempts per handoff.
 
