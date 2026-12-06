@@ -10,7 +10,7 @@ import type { BrowserApi } from "./browser.ts";
 import { UserError, type Core } from "./core.ts";
 import { randomToken } from "./crypto.ts";
 import type { Db } from "./db.ts";
-import { mayTypeOn, onLoginPage, platformOf, PLATFORMS, siteOf, startsOn, type Platform, type SignInRow, type Vault } from "./vault.ts";
+import { mayTypeOn, onLoginPage, platformOf, PLATFORMS, siteOf, sitesOf, startsOn, type EntryRow, type Platform, type SignInRow, type Vault } from "./vault.ts";
 
 const TICK_MS = 700;
 /** The password is dropped if the site has not asked for it by then. */
@@ -283,16 +283,6 @@ export function createSignIn(
     return tab;
   }
 
-  /** The site of each entry: its registrable domains, to match the page the owner has open. */
-  function sitesOf(e: { platform: string; url: string | null }) {
-    try {
-      const p = platformOf(e);
-      return new Set([...p.hosts, new URL(p.loginUrl).hostname].map(siteOf).concat(p.site ?? []));
-    } catch {
-      return new Set<string>();
-    }
-  }
-
   /**
    * The host the owner sees now, and first the entries for its site (registrable domain). Polled by
    * the app, so it only looks: it never starts Chromium or brings a tab to the front.
@@ -305,8 +295,22 @@ export function createSignIn(
       if (u.protocol === "https:" || u.protocol === "http:") host = u.hostname;
     } catch {}
     const site = host && siteOf(host);
-    const entries = vault.entries().filter((e) => e.enabled).map((e) => ({ id: e.id, label: e.label, platform: e.platform, url: e.url, match: !!site && sitesOf(e).has(site) }));
-    return { host, entries: entries.sort((a, b) => Number(b.match) - Number(a.match)) };
+    // The open page's sign-ins come first: those on its very host, then the rest of its site. Each
+    // account is an entry of its own, so a site with two accounts offers both.
+    const onHost = (e: EntryRow) => {
+      try {
+        const p = platformOf(e);
+        return [...p.hosts, new URL(p.loginUrl).hostname].includes(host);
+      } catch {
+        return false;
+      }
+    };
+    const entries = vault.entries().filter((e) => e.enabled).map((e) => {
+      const match = !!site && sitesOf(e).has(site);
+      return { id: e.id, label: e.label, platform: e.platform, url: e.url, updated_at: e.updated_at, match, exact: match && onHost(e) };
+    });
+    const rank = (e: { match: boolean; exact: boolean }) => Number(e.match) + Number(e.exact);
+    return { host, entries: entries.sort((a, b) => rank(b) - rank(a)) };
   }
 
   return { start, get, suggest, running: (vm: string) => running.has(vm), recipes: { list: recipes.list, forget: recipes.forget } };

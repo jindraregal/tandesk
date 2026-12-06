@@ -219,7 +219,8 @@ test("over HTTP: sign in from a handoff, the handoff ends, and the password is s
   assert.equal((await call(`/api/handoffs/${h.id}/signin`, { entry: entry.id, username: "x", password: SECRET })).status, 400);
   core.activateHandoff(h.id);
   const offer = (await call(`/api/handoffs/${h.id}/signin`)).body;
-  assert.deepEqual([offer.host, offer.entries.map((e: any) => [e.id, e.match])], ["www.youtube.com", [[entry.id, false]]]);
+  // Another site is open: nothing for it, but the owner learns there's one more sign-in.
+  assert.deepEqual([offer.host, offer.entries, offer.others, offer.any], ["www.youtube.com", [], 1, true]);
   // The entry is offered for any page of its site the owner has open.
   shown = "https://mail.google.com/mail/u/0/";
   assert.equal((await call(`/api/handoffs/${h.id}/signin`)).body.entries[0].match, true);

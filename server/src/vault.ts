@@ -42,6 +42,25 @@ export function siteOf(host: string): string {
   return getDomain(host, { allowPrivateDomains: true }) ?? host.toLowerCase();
 }
 
+/** The registrable domains an entry signs in on: its hosts' and its sign-in page's. */
+export function sitesOf(e: { platform: string; url: string | null }): Set<string> {
+  try {
+    const p = platformOf(e);
+    return new Set([...p.hosts, new URL(p.loginUrl).hostname].map(siteOf).concat(p.site ?? []));
+  } catch {
+    return new Set<string>();
+  }
+}
+
+/** The site an entry is listed under in the app: its sign-in page's registrable domain. */
+export function siteOfEntry(e: { platform: string; url: string | null }): string {
+  try {
+    return siteOf(new URL(platformOf(e).loginUrl).hostname);
+  } catch {
+    return "";
+  }
+}
+
 /** Is `url` on one of the platform's own login hosts, over https? An attempt reuses a tab that is. */
 export function startsOn(platform: Platform, url: string): boolean {
   try {
@@ -83,6 +102,10 @@ export type EntryRow = { id: string; platform: string; label: string; url: strin
 export type SignInRow = { id: string; vm: string; handoff: string; entry: string | null; label: string; status: "running" | "signed_in" | "submitted" | "failed" | "cancelled"; step: string; started_at: number; ended_at: number | null };
 
 const MAX_SEALED = 4096;
+const MAX_URL = 2048;
+/** Enough for a big password export; an import saves at most MAX_BATCH per request. */
+const MAX_ENTRIES = 5000;
+const MAX_BATCH = 200;
 
 /** A public key as the browser exported it (JWK, P-256), checked to be exactly that. */
 function publicJwk(v: unknown, what: string): string {
@@ -169,13 +192,28 @@ export function createVault(db: Db) {
   }
 
   const entries = () => db.all<EntryRow>("SELECT * FROM vault_entries ORDER BY platform, label");
+  const count = () => Number(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM vault_entries")!.n);
+
+  function inTransaction<T>(fn: () => T): T {
+    db.raw.exec("BEGIN");
+    try {
+      const out = fn();
+      db.raw.exec("COMMIT");
+      return out;
+    } catch (err) {
+      db.raw.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  type EntryInput = { id?: string; platform?: string; label?: string; url?: string | null; enabled?: boolean; sealed?: Record<string, unknown> };
 
   /**
-   * Save (or replace) an entry. It must come sealed for exactly the approved devices, so no
+   * Checks an entry before it is saved. It must come sealed for exactly the approved devices, so no
    * device that is waiting for approval, or was removed, can ever open it.
    */
-  function saveEntry(input: { id?: string; platform?: string; label?: string; url?: string | null; sealed?: Record<string, unknown> }) {
-    const platform = String(input.platform ?? "");
+  function prepare(input: EntryInput, devs: DeviceRow[]) {
+    const platform = String(input?.platform ?? "");
     if (platform !== "other" && !PLATFORMS[platform]) throw new UserError("Unknown platform.");
     let url: string | null = null;
     if (platform === "other") {
@@ -186,9 +224,9 @@ export function createVault(db: Db) {
       } catch {
         throw new UserError("The sign-in page must be an https:// address.");
       }
+      if (url.length > MAX_URL) throw new UserError("The sign-in page's address is too long.");
     }
     const label = String(input.label ?? "").trim().slice(0, 60) || (PLATFORMS[platform]?.name ?? new URL(url!).hostname);
-    const devs = approved();
     const sealed = input.sealed ?? {};
     if (!devs.length) throw new UserError("Set up this device for the vault first.");
     if (Object.keys(sealed).length !== devs.length || devs.some((d) => !(d.id in sealed))) throw new UserError("Seal the entry for every approved device (the device list changed; reload).");
@@ -198,18 +236,56 @@ export function createVault(db: Db) {
     const id = String(input.id);
     const old = entry(id);
     if (old && (old.platform !== platform || old.url !== url)) throw new UserError("An entry's platform and address can't change; add a new one.");
-    db.raw.exec("BEGIN");
-    try {
-      if (old) db.run("UPDATE vault_entries SET label = ?, updated_at = ? WHERE id = ?", label, now(), id);
-      else db.run("INSERT INTO vault_entries (id, platform, label, url, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)", id, platform, label, url, now(), now());
-      db.run("DELETE FROM vault_sealed WHERE entry = ?", id);
-      for (const [d, box] of boxes) db.run("INSERT INTO vault_sealed (entry, device, box) VALUES (?, ?, ?)", id, d, box);
-      db.raw.exec("COMMIT");
-    } catch (err) {
-      db.raw.exec("ROLLBACK");
-      throw err;
-    }
-    return entry(id)!;
+    return { id, platform, url, label, boxes, old, enabled: input.enabled === false ? 0 : 1 };
+  }
+
+  function write(p: ReturnType<typeof prepare>) {
+    if (p.old) db.run("UPDATE vault_entries SET label = ?, updated_at = ? WHERE id = ?", p.label, now(), p.id);
+    else db.run("INSERT INTO vault_entries (id, platform, label, url, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)", p.id, p.platform, p.label, p.url, p.enabled, now(), now());
+    db.run("DELETE FROM vault_sealed WHERE entry = ?", p.id);
+    for (const [d, box] of p.boxes) db.run("INSERT INTO vault_sealed (entry, device, box) VALUES (?, ?, ?)", p.id, d, box);
+  }
+
+  /** Save (or replace) one entry. */
+  function saveEntry(input: EntryInput) {
+    const p = prepare(input, approved());
+    if (!p.old && count() >= MAX_ENTRIES) throw new UserError(`The vault holds at most ${MAX_ENTRIES} sign-ins.`);
+    inTransaction(() => write(p));
+    return entry(p.id)!;
+  }
+
+  /**
+   * Many changes at once, all or none: an import, a bulk delete, or an edit that moves a sign-in to
+   * another address (a new entry, the old one deleted). An entry that is already gone is no error.
+   */
+  function saveBatch(input: { save?: unknown; delete?: unknown }) {
+    const save = input?.save ?? [];
+    const del = input?.delete ?? [];
+    if (!Array.isArray(save) || !Array.isArray(del) || del.some((id) => typeof id !== "string")) throw new UserError("Bad batch.");
+    if (save.length > MAX_BATCH || del.length > MAX_ENTRIES) throw new UserError(`At most ${MAX_BATCH} entries to save at a time.`);
+    const devs = save.length ? approved() : [];
+    const prepared = save.map((s: EntryInput, i: number) => {
+      try {
+        return prepare(s, devs);
+      } catch (err) {
+        if (!(err instanceof UserError)) throw err;
+        const name = String(s?.label ?? "").trim().slice(0, 60);
+        throw new UserError(`${name || `Entry ${i + 1}`}: ${err.message}`);
+      }
+    });
+    const ids = new Set(prepared.map((p) => p.id));
+    if (ids.size !== prepared.length) throw new UserError("The same entry twice in one batch.");
+    const gone = new Set<string>(del);
+    if ([...gone].some((id) => ids.has(id))) throw new UserError("An entry can't be saved and deleted at once.");
+    const added = prepared.filter((p) => !p.old).length;
+    const removed = [...gone].filter((id) => entry(id)).length;
+    if (added && count() + added - removed > MAX_ENTRIES) throw new UserError(`The vault holds at most ${MAX_ENTRIES} sign-ins.`);
+    return inTransaction(() => {
+      for (const p of prepared) write(p);
+      let deleted = 0;
+      for (const id of gone) deleted += Number(db.run("DELETE FROM vault_entries WHERE id = ?", id).changes);
+      return { saved: prepared.length, deleted };
+    });
   }
 
   function setEnabled(id: string, on: boolean) {
@@ -228,9 +304,17 @@ export function createVault(db: Db) {
     return JSON.parse(row.box);
   }
 
+  /** All of one device's boxes by entry id: still ciphertext, for that device to list its sign-ins. */
+  function sealedAll(deviceId: string) {
+    if (!device(deviceId)) throw new UserError("No such device.");
+    const rows = db.all<{ entry: string; box: string }>("SELECT entry, box FROM vault_sealed WHERE device = ?", deviceId);
+    db.run("UPDATE vault_devices SET last_used_at = ? WHERE id = ?", now(), deviceId);
+    return Object.fromEntries(rows.map((r) => [r.entry, JSON.parse(r.box)]));
+  }
+
   const history = (limit = 30) => db.all<SignInRow>("SELECT * FROM signins ORDER BY started_at DESC LIMIT ?", limit);
 
-  return { device, devices, addDevice, approveDevice, removeDevice, entry, entries, saveEntry, setEnabled, deleteEntry, sealedFor, history };
+  return { device, devices, addDevice, approveDevice, removeDevice, entry, entries, saveEntry, saveBatch, setEnabled, deleteEntry, sealedFor, sealedAll, history };
 }
 
 export type Vault = ReturnType<typeof createVault>;

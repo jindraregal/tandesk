@@ -112,8 +112,24 @@ be kept in the app, so a handoff for a login is one tap instead of typing.
   and the device id are the additional data, so a box copied onto another entry (one that signs
   in somewhere else) no longer opens. The server stores only these boxes (`vault_sealed`) and
   refuses an entry that is not sealed for exactly the approved devices.
-- **Signing in.** In an open handoff (the owner is driving), the app shows **Sign in to …**. The
-  tap opens the box on the device and posts the plaintext once to
+- **Import.** Settings → Sign-in vault takes a password export (Chrome's CSV, or another with url,
+  username and password columns) and reads it in the browser: `ui/vault-import.js` parses it and
+  seals each sign-in for every approved device before anything is sent. Per sign-in the server gets
+  what a hand-made entry has: the address (scheme, host and path; user info, query and fragment
+  are dropped, as they can carry e-mail addresses and tokens), a name made from the host, and the
+  boxes. Nothing else from the file, notes included. Rows a desktop can't use (Android apps, http,
+  local network addresses, no password) are left out and listed. Sign-ins are saved in batches of
+  at most 200 (`/api/vault/entries/batch`, each all or none), up to 5000 in the vault. Afterwards
+  the app asks to delete the exported file, which holds every password in plain text.
+- **Listing and tidying.** The server can't read usernames, so the app opens this device's boxes
+  to show, search and compare them (`GET /api/vault/sealed?device=`, owner only, still
+  ciphertext). Duplicates are sign-ins with the same username on the same site. Passwords are
+  compared on the page, as SHA-256 with a salt drawn for each page load, and never sent. Bulk
+  delete, and an edit that moves a sign-in to another address (a new entry, the old one deleted),
+  use the same batch endpoint.
+- **Signing in.** In an open handoff (the owner is driving), the app shows **Sign in to …** (with
+  several accounts, **Sign in as …** for each). The tap opens the box on the device and posts the
+  plaintext once to
   `/api/handoffs/<id>/signin`. `signin.ts` types it into the desktop's Chromium over CDP and
   keeps it in memory only: never in the database, the activity log, errors or the model's view.
   It is typed only over https, on the platform's own hosts (`vault.ts` `PLATFORMS`) or, for any
@@ -127,11 +143,13 @@ be kept in the app, so a handoff for a login is one tap instead of typing.
   it within 90 seconds. Right before typing, the server checks again that the handoff is live and
   that the focused field is the one meant; afterwards, that the text landed there and only there.
   If the page moved it, Tandesk clears it from every field and stops.
-- **Offered by the open page.** The handoff first shows the sign-ins saved for the site in the
-  desktop's visible tab (same registrable domain), with the rest folded away. While nothing runs it
-  follows the desktop every few seconds, so opening a bank's sign-in page brings up its button.
-  Following only looks: it never starts Chromium or brings a tab forward, and it stops when the
-  handoff ends.
+- **Offered by the open page.** The handoff shows the sign-ins saved for the site in the
+  desktop's visible tab (same registrable domain), those for that very host first, one button per
+  account. While nothing runs it follows the desktop every few seconds, so opening a bank's sign-in
+  page brings up its buttons. Following only looks: it never starts Chromium or brings a tab
+  forward, and it stops when the handoff ends. It returns those sign-ins only, so the handoff link
+  (which the model sees) tells nothing about the rest of the vault. The owner, signed in to the
+  app, also gets how many others there are and can unfold them, listed from the vault.
 - **Learned steps for other sites.** Built-in platforms have fixed steps. For any other site,
   `autologin.ts` works the steps out from the page and keeps them per site (`signin_recipes`):
   which fields and buttons, as CSS locators, never a value. Later attempts replay them without
@@ -354,9 +372,9 @@ What remains:
 - **Vault passwords pass through the server.** To type a password into the desktop, the server
   holds it in memory for seconds, as it does for what you type in the live view. Someone in control
   of the server (or of the app's JavaScript it serves) at that moment gets the password you open
-  then; the stored boxes stay closed to them. A desktop already turned against you (see the first
-  point) can read a password typed into it, from the vault or by hand. Lose every device with a
-  key and the passwords must be saved again.
+  then, and any export you import then; the stored boxes stay closed to them. A desktop already
+  turned against you (see the first point) can read a password typed into it, from the vault or by
+  hand. Lose every device with a key and the passwords must be saved again.
 - **Root mode.** Turning root on gives Claude everything above, including the profile. The app says so.
 - **Control-plane compromise.** The socket proxy still allows creating containers, so a compromised
   control plane can reach the host. Keep API keys secret, revoke unused ones, and prefer a dedicated host.

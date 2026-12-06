@@ -18,7 +18,7 @@ import { HOME, type DockerApi, type RunAs } from "./docker.ts";
 import { createMcpServer } from "./mcp.ts";
 import type { Push } from "./push.ts";
 import { requestOrigin, type Tokens } from "./tokens.ts";
-import { PLATFORMS, type Vault } from "./vault.ts";
+import { PLATFORMS, siteOfEntry, sitesOf, type Vault } from "./vault.ts";
 import type { SignIn } from "./signin.ts";
 
 type Ctx = { config: Config; core: Core; docker: DockerApi; desktop: Desktop; browser: BrowserApi; push: Push; tokens: Tokens; vault: Vault; signin: SignIn };
@@ -97,8 +97,8 @@ export function createHttp(ctx: Ctx) {
     return Buffer.concat(chunks);
   }
 
-  const jsonBody = async (req: IncomingMessage) => {
-    const raw = await body(req);
+  const jsonBody = async (req: IncomingMessage, limit?: number) => {
+    const raw = await body(req, limit);
     if (!raw.length) return {};
     try {
       return JSON.parse(raw.toString("utf8"));
@@ -253,9 +253,14 @@ export function createHttp(ctx: Ctx) {
       if (method === "GET") {
         const attempts = vault.history(100).filter((a) => a.handoff === h.id);
         // An ended handoff offers nothing more; `ended` tells the app to stop asking.
-        if (h.status !== "pending" && h.status !== "active") return send(res, 200, { entries: [], host: "", attempts, running: signin.running(h.vm), ended: true });
+        if (h.status !== "pending" && h.status !== "active") return send(res, 200, { entries: [], others: 0, any: false, host: "", attempts, running: signin.running(h.vm), ended: true });
         const offer = await signin.suggest(h.vm);
-        return send(res, 200, { entries: offer.entries, host: offer.host, attempts, running: signin.running(h.vm), ended: false });
+        // The sign-ins for the site open in the desktop, asked for again every few seconds. Whoever
+        // holds only the handoff link (anyone it reached, the model included) learns no more; the
+        // owner also gets how many others there are, to list from the vault when wanted. `any`: the
+        // vault has sign-ins, so another page in the desktop can bring some up.
+        const entries = offer.entries.filter((e) => e.match);
+        return send(res, 200, { entries, others: admin ? offer.entries.length - entries.length : 0, any: offer.entries.length > 0, host: offer.host, attempts, running: signin.running(h.vm), ended: false });
       }
       if (method === "POST") {
         const b = await jsonBody(req);
@@ -302,9 +307,9 @@ export function createHttp(ctx: Ctx) {
     if (path === "/vault" && method === "GET") {
       return send(res, 200, {
         devices: vault.devices(),
-        entries: vault.entries(),
+        entries: vault.entries().map((e) => ({ ...e, site: siteOfEntry(e) })),
         history: vault.history(),
-        platforms: Object.entries(PLATFORMS).map(([id, p]) => ({ id, name: p.name, hosts: p.hosts })),
+        platforms: Object.entries(PLATFORMS).map(([id, p]) => ({ id, name: p.name, hosts: p.hosts, sites: [...sitesOf({ platform: id, url: null })] })),
         recipes: signin.recipes.list(),
       });
     }
@@ -323,7 +328,8 @@ export function createHttp(ctx: Ctx) {
       return send(res, 200, vault.addDevice(b.name, b.enc_key, b.sign_key));
     }
     if ((m = path.match(/^\/vault\/devices\/([\w-]+)\/approve$/)) && method === "POST") {
-      const b = await jsonBody(req);
+      // A box for every sign-in in the vault: thousands after an import.
+      const b = await jsonBody(req, 32 * 1024 * 1024);
       vault.approveDevice(m[1], String(b.by ?? ""), String(b.signature ?? ""), b.sealed ?? {});
       return send(res, 200, { ok: true });
     }
@@ -331,7 +337,10 @@ export function createHttp(ctx: Ctx) {
       vault.removeDevice(m[1]);
       return send(res, 200, { ok: true });
     }
+    // Every box of one device in one go, so the app can list usernames and find duplicates.
+    if (path === "/vault/sealed" && method === "GET") return send(res, 200, { boxes: vault.sealedAll(url.searchParams.get("device") ?? "") });
     if (path === "/vault/entries" && method === "POST") return send(res, 200, vault.saveEntry(await jsonBody(req)));
+    if (path === "/vault/entries/batch" && method === "POST") return send(res, 200, vault.saveBatch(await jsonBody(req)));
     if ((m = path.match(/^\/vault\/entries\/([\w-]+)\/enabled$/)) && method === "POST") {
       vault.setEnabled(m[1], !!(await jsonBody(req)).on);
       return send(res, 200, { ok: true });

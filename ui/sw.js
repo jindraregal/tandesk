@@ -1,6 +1,6 @@
 // Service worker: app-shell cache (so the PWA opens instantly) and push notifications.
-const CACHE = "tandesk-v8";
-const SHELL = ["/", "/index.html", "/app.js", "/viewer.js", "/controls.js", "/vault.js", "/vault-crypto.js", "/style.css", "/icon.svg", "/manifest.webmanifest"];
+const CACHE = "tandesk-v9";
+const SHELL = ["/", "/index.html", "/app.js", "/viewer.js", "/controls.js", "/vault.js", "/vault-crypto.js", "/vault-import.js", "/style.css", "/icon.svg", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));
