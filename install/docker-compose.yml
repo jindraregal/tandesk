@@ -4,7 +4,7 @@
 # filtering socket proxy on an internal network: no swarm, secrets, plugins or system calls.
 services:
   tandesk:
-    image: ghcr.io/jindraregal/tandesk:latest
+    image: ghcr.io/jindraregal/tandesk/server:latest
     restart: unless-stopped
     depends_on: [docker-proxy]
     # Every setting from the README's configuration table can go into .env.
@@ -22,7 +22,7 @@ services:
       - MAX_VMS=${MAX_VMS:-10}
       - IDLE_STOP_MINUTES=${IDLE_STOP_MINUTES:-0}
       - VAPID_CONTACT=${VAPID_CONTACT:-mailto:admin@localhost}
-      - DESKTOP_IMAGE=${DESKTOP_IMAGE:-ghcr.io/jindraregal/tandesk-desktop:latest}
+      - DESKTOP_IMAGE=${DESKTOP_IMAGE:-ghcr.io/jindraregal/tandesk/desktop:latest}
       # All desktops together reserve at most this share of the machine (hard Docker limits)
       - RESOURCE_CPU_PERCENT=${RESOURCE_CPU_PERCENT:-30}
       - RESOURCE_MEMORY_PERCENT=${RESOURCE_MEMORY_PERCENT:-30}

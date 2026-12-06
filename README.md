@@ -116,8 +116,9 @@ curl -fsSL https://raw.githubusercontent.com/jindraregal/tandesk/main/scripts/in
 irm https://raw.githubusercontent.com/jindraregal/tandesk/main/scripts/install.ps1 | iex
 ```
 
-The installer puts everything in `~/.tandesk`: a compose file, `.env` with a generated password,
-and prebuilt images from GHCR. Then it starts Tandesk on `http://localhost:8080`; sign in with the
+The installer puts a compose file and `.env` with a generated password in `~/.tandesk`, pulls the
+prebuilt images `ghcr.io/jindraregal/tandesk/server` and `ghcr.io/jindraregal/tandesk/desktop` and
+starts Tandesk on `http://localhost:8080`; sign in with the
 `ADMIN_PASSWORD` from `~/.tandesk/.env`. Desktops run in your local Docker, and Claude Code on the
 same machine can [connect](#connect-claude) right away. claude.ai, Claude Desktop, your phone and
 other machines need an `https://` address, so set that up before you connect them: expose the port
@@ -141,13 +142,18 @@ To install from a clone instead of GitHub: `TANDESK_RAW=file://$PWD sh scripts/i
 for HTTPS. [docs/DEPLOY.md](docs/DEPLOY.md) has the steps, gVisor, backups and upgrades, and
 Coolify as an option.
 
-**From source:**
+**From source:** both images build from this repository, the control plane from `Dockerfile` (build
+context: the repository root) and the desktop from `desktop/Dockerfile` (build context: `desktop/`).
+[`.github/workflows/images.yml`](.github/workflows/images.yml) builds the prebuilt images the same way.
 
 ```bash
+git clone https://github.com/jindraregal/tandesk && cd tandesk
 docker compose -f docker-compose.yml -f docker-compose.local.yml up --build
 ```
 
-The first boot builds the desktop image through the Docker API (about 5 minutes) unless a prebuilt
+This builds the control plane and starts it on `http://localhost:8080`; the admin password is printed
+once in its log (or set `ADMIN_PASSWORD` in `.env`, as in `.env.example`). The first boot builds the
+desktop image from `desktop/` through the Docker API (about 5 minutes) unless a prebuilt
 `DESKTOP_IMAGE` can be pulled. After that, a new desktop starts in seconds.
 
 ## Connect Claude
@@ -201,7 +207,7 @@ them with `docker compose up -d` in that directory.
 | `DESKTOP_SYSTEM_DISK_GB` | `5` | `install_apps` refuses once a desktop's installed software exceeds this |
 | `IDLE_STOP_MINUTES` | `0` (never) | Stop idle desktops; they restart on the next tool call. Desktops with auto-sleep set to never are exempt |
 | `AUTO_SLEEP_MINUTES` | `0` (never) | Default idle minutes before a desktop is frozen (sleep). Per desktop: `vm_auto_sleep` or Manage → Auto-sleep. Tool calls, open viewers, file transfers and >1 MB/min traffic or >0.5 CPU keep it awake |
-| `DESKTOP_IMAGE` | built locally | Use a prebuilt image instead |
+| `DESKTOP_IMAGE` | built locally (installer: `ghcr.io/jindraregal/tandesk/desktop:latest`) | A prebuilt desktop image to pull instead. If the pull fails, Tandesk builds one locally |
 | `DESKTOP_IMAGE_REFRESH_HOURS` | `24` (`0` = off) | Automatic patching, every this many hours (also at boot if overdue): rebuilds the desktop image when apt has upgrades in it (re-pulls `DESKTOP_IMAGE`), runs `apt upgrade` inside running desktops, and patches sleeping ones on wake. See docs/ARCHITECTURE.md |
 | `DESKTOP_ASLEEP_STOP_DAYS` | `7` (`0` = never) | A desktop asleep this long on an outdated image is stopped, so it moves to the new image on next use |
 | `TANDESK_STATE_DIR` (compose) / `DESKTOP_STORAGE_DIR` | `/var/lib/tandesk` | Host directory with all state: `data/` (database, secrets) and every desktop's `/home`. Copy it to another machine to move everything, Chromium logins included. The installer sets it on Linux with Docker Engine; without it the installer's compose keeps `data/` in a Docker volume |

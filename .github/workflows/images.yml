@@ -1,7 +1,7 @@
 name: images
 # Prebuilt multi-arch images for the installers (scripts/install.*):
-#   ghcr.io/jindraregal/tandesk          control plane
-#   ghcr.io/jindraregal/tandesk-desktop  desktop
+#   ghcr.io/jindraregal/tandesk/server   control plane
+#   ghcr.io/jindraregal/tandesk/desktop  desktop
 on:
   push:
     branches: [main]
@@ -18,12 +18,14 @@ jobs:
     strategy:
       matrix:
         include:
-          - name: tandesk
+          - name: server
             context: .
             file: Dockerfile
-          - name: tandesk-desktop
+            description: Tandesk control plane (MCP server and app) that runs the desktops in Docker
+          - name: desktop
             context: desktop
             file: desktop/Dockerfile
+            description: Tandesk desktop (Debian with Xfce and Chromium) that Claude works in
     steps:
       # Actions are pinned to commits: this job can publish the images everyone installs.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -47,8 +49,14 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ghcr.io/jindraregal/${{ matrix.name }}:latest
-            ghcr.io/jindraregal/${{ matrix.name }}:${{ github.sha }}
+            ghcr.io/jindraregal/tandesk/${{ matrix.name }}:latest
+            ghcr.io/jindraregal/tandesk/${{ matrix.name }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/jindraregal/tandesk
+            org.opencontainers.image.description=${{ matrix.description }}
+            org.opencontainers.image.licenses=Apache-2.0
+          # The package page reads a multi-arch image's description from its index.
+          annotations: index:org.opencontainers.image.description=${{ matrix.description }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
           provenance: false
