@@ -100,7 +100,8 @@ handoffs arrive as push notifications.
 for your devices' keys, and the server keeps only ciphertext. When Claude asks you to sign in, tap
 **Sign in to Google** (Instagram, Lidl, any other site) in the handoff: Tandesk types the password
 into the desktop's browser while Claude's screen tools are off, you do the 2FA, and the handoff ends
-by itself once you're in. The handoff offers the sign-ins for the site open in the desktop first. For a
+by itself once you're in. The same buttons show up when you take a desktop over in the app, with the
+sign-ins for the site open in the desktop first. For a
 site without built-in steps, Tandesk learns which fields and buttons to use the first time (with
 Claude if `ANTHROPIC_API_KEY` is set, which never sees a password or anything typed) and replays them
 after. Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#sign-in-vault).

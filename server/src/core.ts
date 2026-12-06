@@ -532,7 +532,7 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
   /** Mutating input (mouse, keyboard, browser actions) waits while a human is driving. */
   function assertAgentControl(vm: VmRow) {
     if (heldScreens.has(vm.name)) {
-      throw new UserError(`A sign-in from the owner's vault is running on "${displayName(vm)}", so screen and browser tools are paused. Shell and file tools still work. Wait for the handoff to end, then retry.`);
+      throw new UserError(`A sign-in from the owner's vault is running on "${displayName(vm)}", so screen and browser tools are paused. Shell and file tools still work. Wait until the owner hands it back, then retry.`);
     }
     const fresh = getVm(vm.name);
     if (fresh?.controller === "human") {

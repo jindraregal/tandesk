@@ -388,7 +388,7 @@ test("a handoff that ends stops the attempt before anything is typed", async () 
   let live = true;
   const stop: Planner = async () => ((live = false), { state: "wait", actions: [], by: "rules" });
   const out = await runLearned(site.platform, creds, site.tab, () => live, () => {}, { plan: stop, recipes: store().recipes, clock: fastClock() });
-  assert.deepEqual(out, { status: "cancelled", step: "The handoff ended." });
+  assert.deepEqual(out, { status: "cancelled", step: "The desktop was handed back." });
   assert.equal(site.typed.length, 0);
 });
 
@@ -490,7 +490,7 @@ test("a handoff that ends while the username is typed: the password is never typ
   let ended = false;
   const report = (s: string) => void (s.startsWith("Typing the password") && (ended = true));
   const out = await runLearned(site.platform, creds, site.tab, () => !ended, report, { plan: rulesPlanner, recipes: store().recipes, clock: fastClock() });
-  assert.deepEqual(out, { status: "cancelled", step: "The handoff ended." });
+  assert.deepEqual(out, { status: "cancelled", step: "The desktop was handed back." });
   assert.deepEqual(site.typed.map((t) => t.text), [USER]);
   assert.deepEqual(site.pressed, []);
 });

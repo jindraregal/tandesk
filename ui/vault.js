@@ -1,7 +1,8 @@
 // The sign-in vault in the app: this device's keys (IndexedDB, non-extractable), the Settings
 // section (the sign-ins with search, editing and tidying up, and importing a password export), and
-// the "Sign in …" buttons in a handoff. Usernames and passwords exist in plaintext only on this
-// device: to seal them, to show usernames, and for the moment of handing one to the server to type.
+// the "Sign in …" buttons while the owner drives a desktop. Usernames and passwords exist in
+// plaintext only on this device: to seal them, to show usernames, and for the moment of handing one
+// to the server to type.
 import { fingerprint, makeDeviceKeys, open, seal, signApproval } from "/vault-crypto.js";
 import { duplicates, makePrint, newId, planImport, readExport, saveImport } from "/vault-import.js";
 
@@ -166,7 +167,7 @@ export async function renderVault(el, ctx, redraw = false) {
       <div class="row"><button id="vault-notice-done">Done, it's deleted</button></div>
     </div>` : ""}
     <div class="card stack">
-      <div class="small muted">Usernames and passwords are encrypted on your device for the keys of your approved devices; Tandesk keeps only ciphertext it can't open, plus each sign-in's name and page address. When Claude asks for a hand, open the handoff and tap <b>Sign in …</b> for the account you want: this device opens the password, Tandesk types it into the desktop's browser and forgets it. Claude's screen and browser tools stay off meanwhile. 2FA and captchas stay yours, in the live view.</div>
+      <div class="small muted">Usernames and passwords are encrypted on your device for the keys of your approved devices; Tandesk keeps only ciphertext it can't open, plus each sign-in's name and page address. When you drive a desktop (Claude asked for a hand, or you took it over), tap <b>Sign in …</b> for the account you want: this device opens the password, Tandesk types it into the desktop's browser and forgets it. Claude's screen and browser tools stay off meanwhile. 2FA and captchas stay yours, in the live view.</div>
       <div class="row" ${LINE}>
         <div class="grow">${mine ? `This device: <b>${esc(mine.name)}</b> ${approvedMe ? "" : `<span class="badge">waiting for approval</span>`}<div class="small muted mono" data-fp="${esc(mine.id)}"></div>` : "This device has no vault key yet."}</div>
         ${mine ? "" : `<button class="primary" id="vault-setup">Set up this device</button>`}
@@ -589,20 +590,21 @@ export async function renderVault(el, ctx, redraw = false) {
   }
 }
 
-// ---- in a handoff: "Sign in …" -------------------------------------------------
+// ---- while the owner drives: "Sign in …" -----------------------------------------
 
 /** The one panel following each sign-in attempt: a panel mounted again (the page re-rendered) takes over. */
 const followers = new Map();
 
 /**
- * Sign-in buttons for one handoff: the saved sign-ins for the site open in the desktop's browser,
- * one button per account. The owner can also pick from all the others, folded away. While nothing
- * runs it follows the desktop, so opening a site's sign-in page there brings up its buttons.
- * `onDone` runs when a sign-in succeeded and the server ended the handoff. Renders nothing when the
- * vault has no sign-ins.
+ * Sign-in buttons while the owner drives a desktop, in a handoff (`{ handoff: id }`) or after taking
+ * it over in the app (`{ vm: name }`): the saved sign-ins for the site open in the desktop's
+ * browser, one button per account. The owner can also pick from all the others, folded away. While
+ * nothing runs it follows the desktop, so opening a site's sign-in page there brings up its buttons.
+ * `onDone` runs when a sign-in succeeded (a handoff the server then ended). Renders nothing when
+ * the vault has no sign-ins.
  */
-export async function mountSignIn(el, handoffId, { toast, onDone, settingsLink = true }) {
-  const path = `/handoffs/${enc(handoffId)}/signin`;
+export async function mountSignIn(el, target, { toast, onDone, settingsLink = true }) {
+  const path = target.handoff ? `/handoffs/${enc(target.handoff)}/signin` : `/vms/${enc(target.vm)}/signin`;
   let data;
   try {
     data = await call(path);
@@ -750,7 +752,7 @@ export async function mountSignIn(el, handoffId, { toast, onDone, settingsLink =
 
   render();
   names();
-  // A sign-in already running for this handoff (the page was reloaded, say) is followed, not started again.
+  // A sign-in already running here (the page was reloaded, say) is followed, not started again.
   const live = data.attempts?.find((a) => a.status === "running");
   if (live) run(() => follow(live, live.label));
 

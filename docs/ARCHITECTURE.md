@@ -97,7 +97,7 @@ That is acceptable for a personal tool. The safe path is the push.
 ## Sign-in vault
 
 Passwords for sites a desktop needs (Google, Instagram, Lidl, or any other https sign-in page) can
-be kept in the app, so a handoff for a login is one tap instead of typing.
+be kept in the app, so a login is one tap instead of typing, in a handoff or a takeover.
 
 - **Device keys.** Each browser that should open passwords sets itself up in Settings → Sign-in
   vault. It makes two P-256 key pairs with WebCrypto as **non-extractable** (ECDH to open, ECDSA to
@@ -127,11 +127,12 @@ be kept in the app, so a handoff for a login is one tap instead of typing.
   compared on the page, as SHA-256 with a salt drawn for each page load, and never sent. Bulk
   delete, and an edit that moves a sign-in to another address (a new entry, the old one deleted),
   use the same batch endpoint.
-- **Signing in.** In an open handoff (the owner is driving), the app shows **Sign in to …** (with
-  several accounts, **Sign in as …** for each). The tap opens the box on the device and posts the
-  plaintext once to
-  `/api/handoffs/<id>/signin`. `signin.ts` types it into the desktop's Chromium over CDP and
-  keeps it in memory only: never in the database, the activity log, errors or the model's view.
+- **Signing in.** While the owner drives a desktop, in an open handoff or after taking it over in
+  the app, the app shows **Sign in to …** (with several accounts, **Sign in as …** for each). The
+  tap opens the box on the device and posts the plaintext once to `/api/handoffs/<id>/signin`, or
+  in a takeover to `/api/vms/<name>/signin` (owner only: a handoff link doesn't reach it).
+  `signin.ts` types it into the desktop's Chromium over CDP and keeps it in memory only: never in
+  the database, the activity log, errors or the model's view.
   It is typed only over https, on the platform's own hosts (`vault.ts` `PLATFORMS`) or, for any
   other site, on the saved address's site: its registrable domain by the Public Suffix List
   (`tldts`), so the `www.` and `login.` hosts of one bank count, while another `github.io` page
@@ -140,16 +141,19 @@ be kept in the app, so a handoff for a login is one tap instead of typing.
   path), reloaded so no script put there earlier still runs. Any other page, a bank's payment form
   say, is left alone: the sign-in page opens in a new tab and is read once it has loaded. Username
   and password are typed at most once each; the password is dropped if the site hasn't asked for
-  it within 90 seconds. Right before typing, the server checks again that the handoff is live and
-  that the focused field is the one meant; afterwards, that the text landed there and only there.
-  If the page moved it, Tandesk clears it from every field and stops.
-- **Offered by the open page.** The handoff shows the sign-ins saved for the site in the
-  desktop's visible tab (same registrable domain), those for that very host first, one button per
-  account. While nothing runs it follows the desktop every few seconds, so opening a bank's sign-in
-  page brings up its buttons. Following only looks: it never starts Chromium or brings a tab
-  forward, and it stops when the handoff ends. It returns those sign-ins only, so the handoff link
-  (which the model sees) tells nothing about the rest of the vault. The owner, signed in to the
-  app, also gets how many others there are and can unfold them, listed from the vault.
+  it within 90 seconds. Right before typing, the server checks again that the owner still drives
+  (the handoff is live, or the desktop still taken over) and that the focused field is the one
+  meant; afterwards, that the text landed there and only there. If the page moved it, Tandesk
+  clears it from every field and stops.
+- **Offered by the open page.** The panel shows the sign-ins saved for the site in the desktop's
+  visible tab (same registrable domain, so `www.`, other subdomains and any path of it count),
+  those for that very host first, one button per account. Another domain of the same company (a
+  `.com` login for a `.cz` shop) is another site: the owner picks it from the others. While nothing
+  runs it follows the desktop every few seconds, so opening a bank's sign-in page brings up its
+  buttons. Following only looks: it never starts Chromium or brings a tab forward, and it stops
+  when the handoff or the takeover ends. It returns those sign-ins only, so the handoff link (which
+  the model sees) tells nothing about the rest of the vault. The owner, signed in to the app, also
+  gets how many others there are and can unfold them, listed from the vault.
 - **Learned steps for other sites.** Built-in platforms have fixed steps. For any other site,
   `autologin.ts` works the steps out from the page and keeps them per site (`signin_recipes`):
   which fields and buttons, as CSS locators, never a value. Later attempts replay them without
@@ -175,19 +179,21 @@ be kept in the app, so a handoff for a login is one tap instead of typing.
     no such prompt that offers a way to sign out, in three checks in a row. An error the site shows
     after sending, or a password field still there 15 seconds after sending, fails the attempt, and
     the password is not typed again. Anything less clear (a form that only goes away, a page that
-    stays ambiguous) ends it as *submitted*: the owner checks the live view, and the handoff stays
-    open. Kept steps count as working (`last_ok_at`) only after a confirmed sign-in.
+    stays ambiguous) ends it as *submitted*: the owner checks the live view and keeps the desktop.
+    Kept steps count as working (`last_ok_at`) only after a confirmed sign-in.
 - **The model is out.** While a sign-in runs, the desktop's screen is held: every screen and
-  browser tool refuses, on top of the takeover lock of the handoff. Ending the handoff (Done, or
-  any other way) stops a running sign-in before its next step.
+  browser tool refuses, on top of the takeover lock. Handing the desktop back (Done, Hand back to
+  Claude, or any other way) stops a running sign-in before its next step.
 - **2FA and captchas** stay with the owner in the live view. The sign-in only watches for success:
   a cookie (Instagram `sessionid`), the tab leaving the sign-in hosts (Google, Lidl), or, for
-  other sites, as described under learned steps. Success ends the handoff with a note for Claude.
-  After 5 minutes it stops watching; the handoff stays open. A learned sign-in gives each browser
-  call 15 seconds, and any attempt still running a minute past its 5 minutes is cut off together
-  with the DevTools connection, so a call left hanging can't type later. Closing the tab ends it.
+  other sites, as described under learned steps. Success ends a handoff with a note for Claude;
+  after a takeover the owner keeps driving. After 5 minutes it stops watching; the owner keeps the
+  desktop. A learned sign-in gives each browser call 15 seconds, and any attempt still running a
+  minute past its 5 minutes is cut off together with the DevTools connection, so a call left
+  hanging can't type later. Closing the tab ends it.
 - **History.** `signins` keeps each attempt (when, desktop, entry, outcome, last step), never a
-  value. Each entry can be turned off; at most 3 attempts per handoff.
+  value. Each entry can be turned off; at most 3 attempts per handoff, and outside one 3 per site
+  in 15 minutes.
 
 ## Residential proxies
 

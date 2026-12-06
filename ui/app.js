@@ -291,7 +291,7 @@ async function renderVm(name, params) {
     ${handoff ? `<div class="card alert stack"><div><b>Claude asks:</b> ${esc(handoff.reason)}</div>
       <div id="signin" class="stack"></div>
       <input id="note" placeholder="Optional note for Claude">
-      <button class="primary" id="done">Done — hand back to Claude</button></div>` : ""}
+      <button class="primary" id="done">Done — hand back to Claude</button></div>` : `<div class="card stack" id="signin-card" hidden></div>`}
     <div class="stage" id="stage">
       <div class="viewer" id="viewer"></div>
       <div class="toolbar">
@@ -317,13 +317,29 @@ async function renderVm(name, params) {
     drive.classList.toggle("primary", !human);
     controls.hidden = !human;
   };
+  // Driving without a handoff: the vault's sign-ins for the site open in the desktop, as in one.
+  const signinCard = app.querySelector("#signin-card");
+  const paintSignIn = async () => {
+    if (!signinCard) return;
+    signinCard.hidden = true;
+    signinCard.replaceChildren();
+    if (!human) return;
+    // A fresh element each time: a panel from an earlier takeover stops once it is detached.
+    const el = Object.assign(document.createElement("div"), { className: "stack" });
+    signinCard.append(el);
+    await mountSignIn(el, { vm: name }, { toast });
+    // A later call (handed back, or taken over again meanwhile) owns the card now.
+    if (el.isConnected) signinCard.hidden = !el.childElementCount;
+  };
   paintDrive();
+  paintSignIn();
   drive.addEventListener("click", action(async () => {
     if (human && handoff) return app.querySelector("#done").click();
     await api(`/vms/${name}/${human ? "release" : "takeover"}`, { method: "POST" });
     human = !human;
     viewer.setViewOnly(!human);
     paintDrive();
+    paintSignIn();
   }));
   app.querySelector("#done")?.addEventListener("click", action(async () => {
     await api(`/handoffs/${handoff.id}/done`, { method: "POST", body: { note: app.querySelector("#note").value || null } });
@@ -331,7 +347,7 @@ async function renderVm(name, params) {
     location.hash = `#/vm/${name}`;
   }));
   app.querySelector("#full").addEventListener("click", () => toggleFull(app.querySelector("#stage")));
-  if (handoff) mountSignIn(app.querySelector("#signin"), handoff.id, { toast, onDone: () => (location.hash = `#/vm/${name}`) });
+  if (handoff) mountSignIn(app.querySelector("#signin"), { handoff: handoff.id }, { toast, onDone: () => (location.hash = `#/vm/${name}`) });
 
   const tabEl = app.querySelector("#tab");
   const tabs = { activity: () => renderActivity(tabEl, name), files: () => renderFiles(tabEl, name, "~/Shared"), manage: () => renderManage(tabEl, vm) };

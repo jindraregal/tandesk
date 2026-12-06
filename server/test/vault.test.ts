@@ -183,7 +183,11 @@ test("a browser error never carries the page's text out", async () => {
   assert.ok(!out.step.includes(SECRET));
 });
 
-test("over HTTP: sign in from a handoff, the handoff ends, and the password is stored nowhere", async () => {
+/**
+ * The app over HTTP, signed in as the owner, with an approved device, a desktop "desk1" that Claude
+ * drives, and a fake browser there that shows `page.shown` and signs in on `site`.
+ */
+async function vaultServer(site: ReturnType<typeof fakeSite>) {
   const dataDir = mkdtempSync(join(tmpdir(), "tandesk-signin-"));
   const config = loadConfig({ DATA_DIR: dataDir, ADMIN_PASSWORD: PASSWORD, PUBLIC_URL: "https://tandesk.test" });
   const db = openDb(config.dataDir);
@@ -191,9 +195,8 @@ test("over HTTP: sign in from a handoff, the handoff ends, and the password is s
   const push = createPush(config, db);
   const core = createCore(config, db, docker, push);
   const vault = createVault(db);
-  const site = fakeSite();
-  let shown = "https://www.youtube.com/";
-  const browser = { page: async () => ({ url: () => shown }), visiblePage: async () => ({ url: () => shown, reload: async () => {}, waitForLoadState: async () => {} }), peekUrl: async () => shown, newTab: async () => ({ goto: async () => {}, waitForLoadState: async () => {} }), clearPasswords: async () => {}, disconnect: async () => {} } as any;
+  const page = { shown: "https://www.youtube.com/" };
+  const browser = { page: async () => ({ url: () => page.shown }), visiblePage: async () => ({ url: () => page.shown, reload: async () => {}, waitForLoadState: async () => {} }), peekUrl: async () => page.shown, newTab: async () => ({ goto: async () => {}, waitForLoadState: async () => {} }), clearPasswords: async () => {}, disconnect: async () => {} } as any;
   const signin = createSignIn(db, core, browser, vault, () => site.tab);
   const server = createHttp({ config, core, docker, desktop: {} as any, browser, push, tokens: createTokens(config, db), vault, signin });
   await new Promise<void>((res) => server.listen(0, "127.0.0.1", res));
@@ -205,15 +208,28 @@ test("over HTTP: sign in from a handoff, the handoff ends, and the password is s
     const res = await fetch(base + path, { method: body ? "POST" : "GET", headers: { cookie: who, "x-tandesk": "1", "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
     return { status: res.status, body: await res.json() };
   };
-
+  /** Follows an attempt until it ends, as the app does. */
+  const finish = async (a: any) => {
+    for (let i = 0; i < 100 && a.status === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      a = (await call(`/api/signins/${a.id}`)).body;
+    }
+    return a;
+  };
   const k = await vc.makeDeviceKeys();
   const dev = (await call("/api/vault/devices", { name: "phone", enc_key: k.encKey, sign_key: k.signKey })).body;
+  db.run("INSERT INTO vms (name, size, controller, created_by, created_at, last_active_at) VALUES ('desk1', 'small', 'agent', 'test', 0, 0)");
+  return { dataDir, db, core, page, base, cookie, call, finish, k, dev };
+}
+
+test("over HTTP: sign in from a handoff, the handoff ends, and the password is stored nowhere", async () => {
+  const site = fakeSite();
+  const { dataDir, db, core, page, base, cookie, call, finish, k, dev } = await vaultServer(site);
   const entry = { id: "ent_google0002", platform: "google", url: null };
   const box = await vc.seal(entry, dev, { username: "test@example.com", password: SECRET });
   assert.equal((await call("/api/vault/entries", { ...entry, label: "Google", sealed: { [dev.id]: box } })).status, 200);
   assert.equal((await call("/api/vault", undefined, "")).status, 401);
 
-  db.run("INSERT INTO vms (name, size, controller, created_by, created_at, last_active_at) VALUES ('desk1', 'small', 'agent', 'test', 0, 0)");
   const h = await core.requestHuman({ sessionId: "s", label: "claude" }, "desk1", "Sign in to Google");
   // Not yet opened by the owner: no typing.
   assert.equal((await call(`/api/handoffs/${h.id}/signin`, { entry: entry.id, username: "x", password: SECRET })).status, 400);
@@ -222,7 +238,7 @@ test("over HTTP: sign in from a handoff, the handoff ends, and the password is s
   // Another site is open: nothing for it, but the owner learns there's one more sign-in.
   assert.deepEqual([offer.host, offer.entries, offer.others, offer.any], ["www.youtube.com", [], 1, true]);
   // The entry is offered for any page of its site the owner has open.
-  shown = "https://mail.google.com/mail/u/0/";
+  page.shown = "https://mail.google.com/mail/u/0/";
   assert.equal((await call(`/api/handoffs/${h.id}/signin`)).body.entries[0].match, true);
 
   // The device opens its box and sends the plaintext once.
@@ -231,11 +247,7 @@ test("over HTTP: sign in from a handoff, the handoff ends, and the password is s
   const started = await call(`/api/handoffs/${h.id}/signin`, { entry: entry.id, ...secret });
   assert.equal(started.status, 200);
   assert.throws(() => core.assertAgentControl(core.getVm("desk1")!), /paused/);
-  let a = started.body;
-  for (let i = 0; i < 100 && a.status === "running"; i++) {
-    await new Promise((r) => setTimeout(r, 50));
-    a = (await call(`/api/signins/${a.id}`)).body;
-  }
+  const a = await finish(started.body);
   assert.equal(a.status, "signed_in");
   assert.equal(core.getHandoff(h.id)!.status, "done");
   // The handoff is over: nothing more is offered, and the app stops asking.
@@ -292,7 +304,7 @@ test("a learned sign-in reuses the owner's tab only on its saved page, and a hun
   const attempt = async (url: string) => {
     shown = url;
     did.length = 0;
-    let a = signin.start(h.id, "ent_bank00001", "alice.novak", SECRET);
+    let a = signin.start({ handoff: h.id }, "ent_bank00001", "alice.novak", SECRET);
     for (let i = 0; i < 100 && a.status === "running"; i++) {
       await new Promise((r) => setTimeout(r, 20));
       a = signin.get(a.id)!;
@@ -309,4 +321,91 @@ test("a learned sign-in reuses the owner's tab only on its saved page, and a hun
   // The saved page itself, with a query of its own, is reloaded and used.
   await attempt("https://bank.example/prihlaseni/?lang=cs");
   assert.deepEqual(did, ["reload", "load", "disconnect"]);
+});
+
+test("the open tab offers the sign-ins of its site: www, other subdomains and any path, never a look-alike", async () => {
+  const db = openDb(mkdtempSync(join(tmpdir(), "tandesk-vault-")));
+  closers.push(() => db.raw.close());
+  const add = (id: string, url: string) => db.run("INSERT INTO vault_entries (id, platform, label, url, enabled, created_at, updated_at) VALUES (?, 'other', ?, ?, 1, 0, 0)", id, new URL(url).hostname, url);
+  add("ent_hornbachw", "https://www.hornbach.cz/auth/pages/web/");
+  add("ent_hornbachb", "https://hornbach.cz/prihlaseni");
+  add("ent_hornbachc", "https://login.hornbach.com/auth/realms/hornbach/protocol/openid-connect/auth");
+  add("ent_bankcouk1", "https://login.example.co.uk/signin");
+  add("ent_alicegh01", "https://alice.github.io/login");
+  let shown = "";
+  const signin = createSignIn(db, {} as any, { peekUrl: async () => shown } as any, createVault(db));
+  /** The entries offered for a tab, in order; those for its very host marked "!". */
+  const offered = async (url: string) => {
+    shown = url;
+    return (await signin.suggest("desk1")).entries.filter((e) => e.match).map((e) => e.id + (e.exact ? "!" : ""));
+  };
+  // Hornbach's sign-in as it opens: on www, deep under /auth, with a query.
+  const login = "https://www.hornbach.cz/auth/pages/web/?context=DEFAULT&redirectUri=https%3A%2F%2Fwww.hornbach.cz%2Fcustomer%2Faccount";
+  assert.deepEqual(await offered(login), ["ent_hornbachw!", "ent_hornbachb"]);
+  assert.deepEqual(await offered("https://WWW.Hornbach.CZ/kosik"), ["ent_hornbachw!", "ent_hornbachb"]);
+  assert.deepEqual(await offered("https://hornbach.cz/"), ["ent_hornbachb!", "ent_hornbachw"]);
+  assert.deepEqual((await offered("https://muj.hornbach.cz/ucet")).sort(), ["ent_hornbachb", "ent_hornbachw"]);
+  // Another domain of the same company is another site: listed with the others, not offered here.
+  assert.deepEqual(await offered("https://login.hornbach.com/auth/realms/hornbach/protocol/openid-connect/auth?client_id=web"), ["ent_hornbachc!"]);
+  for (const url of ["https://hornbach.cz.evil.example/auth/pages/web/", "https://evilhornbach.cz/", "https://www.hornbach.de/", "about:blank", "chrome://newtab/", ""]) assert.deepEqual(await offered(url), [], url);
+  // A site under a public suffix is its own, and so is each customer of a private one.
+  assert.deepEqual(await offered("https://www.example.co.uk/"), ["ent_bankcouk1"]);
+  assert.deepEqual(await offered("https://other.co.uk/login"), []);
+  assert.deepEqual(await offered("https://alice.github.io/login?next=/"), ["ent_alicegh01!"]);
+  assert.deepEqual(await offered("https://bob.github.io/login"), []);
+  // The password goes only where it belongs: the open sign-in page is reused, the whole .cz site
+  // may be typed on, the .com one may not.
+  const hornbach = platformOf({ platform: "other", url: "https://www.hornbach.cz/auth/pages/web/" });
+  assert.ok(onLoginPage(hornbach, login));
+  assert.ok(mayTypeOn(hornbach, login) && mayTypeOn(hornbach, "https://hornbach.cz/prihlaseni"));
+  assert.ok(!mayTypeOn(hornbach, "https://login.hornbach.com/auth/realms/hornbach/protocol/openid-connect/auth"));
+});
+
+test("over HTTP: after taking a desktop over in the app, the owner signs in from the vault and keeps driving", async () => {
+  const site = fakeSite();
+  const { db, core, page, base, call, finish, k, dev } = await vaultServer(site);
+  const entry = { id: "ent_google0003", platform: "google", url: null };
+  const box = await vc.seal(entry, dev, { username: "test@example.com", password: SECRET });
+  assert.equal((await call("/api/vault/entries", { ...entry, label: "Google", sealed: { [dev.id]: box } })).status, 200);
+  const secret = await vc.open(entry, dev.id, k.ecdh.privateKey, (await call(`/api/vault/sealed/${entry.id}?device=${dev.id}`)).body);
+  const signIn = (who?: string) => call("/api/vms/desk1/signin", { entry: entry.id, ...secret }, who);
+  page.shown = "https://accounts.google.com/v3/signin/identifier";
+
+  // While Claude drives, nothing is offered and nothing is typed.
+  const idle = (await call("/api/vms/desk1/signin")).body;
+  assert.deepEqual([idle.ended, idle.entries], [true, []]);
+  assert.match((await signIn()).body.error, /Take over the desktop first/);
+  // Owner only: neither a stranger nor whoever holds a handoff link to this very desktop gets in.
+  const h = await core.requestHuman({ sessionId: "s", label: "claude" }, "desk1", "Have a look");
+  const redeemed = await fetch(base + new URL(h.link).pathname, { redirect: "manual" });
+  const guest = redeemed.headers.get("set-cookie")!.split(";")[0];
+  for (const who of ["", guest]) {
+    assert.equal((await call("/api/vms/desk1/signin", undefined, who)).status, 401);
+    assert.equal((await signIn(who)).status, 401);
+  }
+  core.finishHandoff(h.id, null);
+
+  // Taken over in the app: the open page's sign-in is offered, as in a handoff.
+  assert.equal((await call("/api/vms/desk1/takeover", {})).status, 200);
+  const offer = (await call("/api/vms/desk1/signin")).body;
+  assert.deepEqual([offer.ended, offer.host, offer.entries.map((e: any) => e.id)], [false, "accounts.google.com", [entry.id]]);
+  const started = await signIn();
+  assert.equal(started.status, 200);
+  assert.equal(started.body.handoff, "");
+  assert.equal((await finish(started.body)).status, "signed_in");
+  assert.equal(site.typed.find((t) => t.selector === PASSWORD_FIELD)?.text, SECRET);
+  // The owner keeps the desktop: Claude has it again only once they hand it back.
+  assert.equal(core.getVm("desk1")!.controller, "human");
+  assert.deepEqual((await call("/api/vms/desk1/signin")).body.attempts.map((x: any) => x.status), ["signed_in"]);
+
+  // A few attempts per site at a time, so a wrong password isn't sent until the site locks the account.
+  for (const id of ["sgn_earlier01", "sgn_earlier02"]) db.run("INSERT INTO signins (id, vm, handoff, entry, label, status, step, started_at) VALUES (?, 'desk1', '', ?, 'Google', 'failed', '', ?)", id, entry.id, Date.now());
+  assert.match((await signIn()).body.error, /3 sign-in attempts on google\.com/);
+
+  // Handed back: the panel ends, and nothing more is typed.
+  assert.equal((await call("/api/vms/desk1/release", {})).status, 200);
+  const after = (await call("/api/vms/desk1/signin")).body;
+  assert.deepEqual([after.ended, after.entries], [true, []]);
+  assert.match((await signIn()).body.error, /Take over the desktop first/);
+  assert.equal(site.typed.filter((t) => t.selector === PASSWORD_FIELD).length, 1);
 });

@@ -36,7 +36,7 @@ if (!res.ok) {
     });
     over();
   };
-  mountSignIn(document.getElementById("signin"), id, { toast, onDone: over, settingsLink: false });
+  mountSignIn(document.getElementById("signin"), { handoff: id }, { toast, onDone: over, settingsLink: false });
   mountControls(document.getElementById("controls"), h.vm, { viewer, toast });
   document.getElementById("full").onclick = () => toggleFull(document.getElementById("stage"));
 }

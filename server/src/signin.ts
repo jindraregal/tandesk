@@ -1,25 +1,29 @@
 // Signing in from the vault: the owner's device opens one entry and sends its username and
-// password here; this types them into the desktop's browser over CDP and forgets them. The model's
-// screen and browser tools stay refused the whole time (the handoff keeps a human in control, and
-// the desktop's screen is held), 2FA and captchas are left to the owner in the live view, and a
-// signed-in session ends the handoff by itself. Built-in platforms follow the fixed steps below;
-// any other site follows the steps learned for it (autologin.ts).
+// password here; this types them into the desktop's browser over CDP and forgets them. It works
+// while the owner drives the desktop, in a handoff or after taking it over in the app. The model's
+// screen and browser tools stay refused the whole time (a human is in control, and the desktop's
+// screen is held), 2FA and captchas are left to the owner in the live view, and a signed-in session
+// ends a handoff by itself. Built-in platforms follow the fixed steps below; any other site follows
+// the steps learned for it (autologin.ts).
 import type { Page } from "playwright-core";
 import { createRecipes, playwrightLearnTab, rulesPlanner, runLearned, type Clock, type LearnTab, type Planner } from "./autologin.ts";
 import type { BrowserApi } from "./browser.ts";
 import { UserError, type Core } from "./core.ts";
 import { randomToken } from "./crypto.ts";
 import type { Db } from "./db.ts";
-import { mayTypeOn, onLoginPage, platformOf, PLATFORMS, siteOf, sitesOf, startsOn, type EntryRow, type Platform, type SignInRow, type Vault } from "./vault.ts";
+import { mayTypeOn, onLoginPage, platformOf, PLATFORMS, siteOf, siteOfEntry, sitesOf, startsOn, type EntryRow, type Platform, type SignInRow, type Vault } from "./vault.ts";
 
 const TICK_MS = 700;
 /** The password is dropped if the site has not asked for it by then. */
 const PASSWORD_HOLD_MS = 90_000;
-/** Then the attempt gives up watching for success (2FA, captchas). The handoff stays open. */
+/** Then the attempt gives up watching for success (2FA, captchas). The owner keeps the desktop. */
 const ATTEMPT_MS = 5 * 60_000;
 /** A hard stop past the attempt's own limits, for a browser call that never comes back. */
 const LIMIT_MS = ATTEMPT_MS + 60_000;
 const MAX_PER_HANDOFF = 3;
+/** Outside a handoff the owner may sign in to several sites, so the limit is per site and window. */
+const MAX_PER_SITE = 3;
+const SITE_WINDOW_MS = 15 * 60_000;
 
 export const PASSWORD_FIELD = 'input[type="password"]';
 export const USERNAME_FIELD = 'input[autocomplete~="username"], input[type="email"], input[name="identifier"], input[name="username"], input[name="email"], input[name="login"]';
@@ -38,6 +42,9 @@ export interface LoginTab {
 }
 
 export type Outcome = { status: "signed_in" | "failed" | "cancelled"; step: string };
+
+/** Whose sign-in it is: an open handoff, or the owner driving a desktop they took over in the app. */
+export type SignInScope = { handoff: string } | { vm: string };
 
 /**
  * The steps of one attempt. Types the username and the password at most once each, and only on the
@@ -65,7 +72,7 @@ export async function runSteps(
   };
   try {
     for (;;) {
-      if (!live()) return { status: "cancelled", step: "The handoff ended." };
+      if (!live()) return { status: "cancelled", step: "The desktop was handed back." };
       const onLogin = mayTypeOn(platform, tab.url());
       if (onLogin) seenLogin = true;
       if (await signedIn()) return { status: "signed_in", step: `Signed in to ${platform.name}.` };
@@ -75,7 +82,7 @@ export async function runSteps(
         report("The site never asked for the password, so Tandesk dropped it. Finish in the live view.");
       }
       if (secret && onLogin) {
-        // Checked again right before the text goes in: the handoff may have ended meanwhile.
+        // Checked again right before the text goes in: the owner may have handed back meanwhile.
         const guard = (url: string) => live() && mayTypeOn(platform, url);
         if (!userTyped && secret.username && (await tab.visible(USERNAME_FIELD))) {
           // Username first, also when the password field is on the same form (sent with the password then).
@@ -99,7 +106,7 @@ export async function runSteps(
       await clock.sleep(TICK_MS);
     }
   } catch {
-    if (!live()) return { status: "cancelled", step: "The handoff ended." };
+    if (!live()) return { status: "cancelled", step: "The desktop was handed back." };
     // Never pass the browser's error on: it is about a page the password was meant for.
     return { status: "failed", step: "The browser stopped answering during sign-in. Finish in the live view, or try again." };
   } finally {
@@ -177,41 +184,61 @@ export function createSignIn(
   db.run("UPDATE signins SET status = 'failed', step = 'Tandesk restarted during the sign-in.', ended_at = ? WHERE status = 'running'", now());
   const get = (id: string) => db.get<SignInRow>("SELECT * FROM signins WHERE id = ?", id);
 
-  /** Is this handoff still the owner's, live, with the owner driving? */
-  function live(handoffId: string) {
-    const h = core.getHandoff(handoffId);
-    return h?.status === "active" && core.getVm(h.vm)?.controller === "human";
+  /**
+   * The desktop and handoff ("" in a takeover) of a sign-in while the owner drives it: a handoff
+   * that is live, or a desktop still taken over. Null once they handed it back.
+   */
+  function driving(scope: SignInScope): { vm: string; handoff: string } | null {
+    if ("handoff" in scope) {
+      const h = core.getHandoff(scope.handoff);
+      return h?.status === "active" && core.getVm(h.vm)?.controller === "human" ? { vm: h.vm, handoff: h.id } : null;
+    }
+    return core.getVm(scope.vm)?.controller === "human" ? { vm: scope.vm, handoff: "" } : null;
   }
+  const live = (scope: SignInScope) => !!driving(scope);
 
   /**
    * Start one attempt. `username` and `password` are the plaintext the owner's device just opened;
    * they go to the browser and nowhere else: not the database, not the activity log, not errors.
    */
-  function start(handoffId: string, entryId: string, username: unknown, password: unknown) {
-    const h = core.getHandoff(handoffId);
-    if (!h || !live(handoffId)) throw new UserError("Open the handoff first: sign-in works while you have the desktop.");
+  function start(scope: SignInScope, entryId: string, username: unknown, password: unknown) {
+    const at = driving(scope);
+    if (!at) throw new UserError("handoff" in scope ? "Open the handoff first: sign-in works while you have the desktop." : "Take over the desktop first: sign-in works while you're driving.");
+    const { vm, handoff } = at;
     const entry = vault.entry(entryId);
     if (!entry) throw new UserError("No such vault entry.");
     if (!entry.enabled) throw new UserError(`Sign-in to ${entry.label} is turned off in Settings.`);
     if (typeof password !== "string" || !password || password.length > 1024) throw new UserError("The vault entry did not open to a password.");
     if (typeof username !== "string" || username.length > 512) throw new UserError("The vault entry did not open to a username.");
-    if (running.has(h.vm)) throw new UserError("A sign-in is already running on this desktop.");
-    const tries = db.get<{ n: number }>("SELECT count(*) AS n FROM signins WHERE handoff = ?", h.id)!.n;
-    if (tries >= MAX_PER_HANDOFF) throw new UserError(`${MAX_PER_HANDOFF} sign-in attempts in this handoff. Finish in the live view.`);
+    if (running.has(vm)) throw new UserError("A sign-in is already running on this desktop.");
+    if (handoff) {
+      const tries = db.get<{ n: number }>("SELECT count(*) AS n FROM signins WHERE handoff = ?", handoff)!.n;
+      if (tries >= MAX_PER_HANDOFF) throw new UserError(`${MAX_PER_HANDOFF} sign-in attempts in this handoff. Finish in the live view.`);
+    } else {
+      // Without a handoff, each site gets a few attempts at a time, so a wrong password isn't sent
+      // until the site locks the account.
+      const site = siteOfEntry(entry);
+      const recent = db.all<{ entry: string | null }>("SELECT entry FROM signins WHERE handoff = '' AND started_at > ?", now() - SITE_WINDOW_MS);
+      const tries = recent.filter((r) => {
+        const e = r.entry ? vault.entry(r.entry) : undefined;
+        return !!e && siteOfEntry(e) === site;
+      }).length;
+      if (tries >= MAX_PER_SITE) throw new UserError(`${MAX_PER_SITE} sign-in attempts on ${site} in the last ${SITE_WINDOW_MS / 60_000} minutes. Finish in the live view, or try again later.`);
+    }
     const id = `sgn_${randomToken(9)}`;
     db.run(
       "INSERT INTO signins (id, vm, handoff, entry, label, status, step, started_at) VALUES (?, ?, ?, ?, ?, 'running', ?, ?)",
-      id, h.vm, h.id, entry.id, entry.label, "Opening the sign-in page…", now(),
+      id, vm, handoff, entry.id, entry.label, "Opening the sign-in page…", now(),
     );
-    core.log(h.vm, "you (vault)", "sign-in started", entry.label);
-    running.add(h.vm);
-    core.holdScreen(h.vm, true);
+    core.log(vm, "you (vault)", "sign-in started", entry.label);
+    running.add(vm);
+    core.holdScreen(vm, true);
     const platform = platformOf(entry);
     const builtIn = !!PLATFORMS[entry.platform];
     const creds = { username, password };
     // Set when the attempt is over or cut off: from then on nothing more is typed or reported.
     let over = false;
-    const isLive = () => !over && live(h.id);
+    const isLive = () => !over && live(scope);
     const report = (step: string) => {
       if (over) return;
       db.run("UPDATE signins SET step = ? WHERE id = ?", step, id);
@@ -222,7 +249,7 @@ export function createSignIn(
       let opened = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const work = (async () => {
-        const tab = await openTab(h.vm, platform, builtIn);
+        const tab = await openTab(vm, platform, builtIn);
         opened = true;
         return builtIn
           ? await runSteps(platform, creds, makeTab(tab), isLive, report)
@@ -237,7 +264,7 @@ export function createSignIn(
           over = true;
           outcome = { status: "failed", step: "The sign-in took too long, so Tandesk stopped it. Finish in the live view." };
           // A browser call still hanging goes with the DevTools connection, so it can't type later.
-          await browser.disconnect(h.vm).catch(() => {});
+          await browser.disconnect(vm).catch(() => {});
         }
       } catch {
         outcome = opened
@@ -249,12 +276,13 @@ export function createSignIn(
       }
       creds.password = "";
       creds.username = "";
-      await browser.clearPasswords(h.vm).catch(() => {});
-      core.log(h.vm, "you (vault)", `sign-in ${outcome.status.replace("_", " ")}`, entry.label);
-      running.delete(h.vm);
-      core.holdScreen(h.vm, false);
-      // The handoff ends before the attempt reads as done, so the owner's screen never sees it still open.
-      if (outcome.status === "signed_in" && live(h.id)) core.finishHandoff(h.id, `Signed in to ${entry.label} from the vault.`, "you (vault)");
+      await browser.clearPasswords(vm).catch(() => {});
+      core.log(vm, "you (vault)", `sign-in ${outcome.status.replace("_", " ")}`, entry.label);
+      running.delete(vm);
+      core.holdScreen(vm, false);
+      // A handoff ends before the attempt reads as done, so the owner's screen never sees it still
+      // open. After a takeover the owner keeps driving.
+      if (outcome.status === "signed_in" && handoff && live(scope)) core.finishHandoff(handoff, `Signed in to ${entry.label} from the vault.`, "you (vault)");
       db.run("UPDATE signins SET status = ?, step = ?, ended_at = ? WHERE id = ?", outcome.status, outcome.step, now(), id);
       core.changes.emit("change", "signins");
     })().catch((e) => console.warn("[signin]", e?.name ?? "error"));

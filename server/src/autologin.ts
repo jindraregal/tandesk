@@ -16,7 +16,7 @@ import { mayTypeOn, siteOf, type Platform } from "./vault.ts";
 const TICK_MS = 700;
 /** The password is dropped if the site has not asked for it by then. */
 const PASSWORD_HOLD_MS = 90_000;
-/** Then the attempt stops watching for success (2FA, captchas). The handoff stays open. */
+/** Then the attempt stops watching for success (2FA, captchas). The owner keeps the desktop. */
 const ATTEMPT_MS = 5 * 60_000;
 const STEP_WAIT_MS = 8_000;
 const OPTIONAL_WAIT_MS = 2_000;
@@ -35,7 +35,7 @@ const OP_MS = 15_000;
 export type Clock = { now(): number; sleep(ms: number): Promise<void> };
 export const realClock: Clock = { now: () => Date.now(), sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)) };
 export type Outcome = { status: "signed_in" | "submitted" | "failed" | "cancelled"; step: string };
-const UNSURE = "Tandesk sent your details but can't tell whether you're signed in. Tap Done once you are.";
+const UNSURE = "Tandesk sent your details but can't tell whether you're signed in. Check the live view.";
 
 /** One way to find an element: a CSS selector, and the text the element must show, if any. */
 export type Locator = { css: string; text?: string };
@@ -749,11 +749,11 @@ const pageOf = (url: string) => {
 /**
  * One learned attempt: replay the site's recipe, or work the steps out (again) with the planner.
  * Types the username and the password at most once each, only on the entry's own site over https and
- * only while the owner still has the handoff (checked before every action, and again right before
+ * only while the owner still drives the desktop (checked before every action, and again right before
  * typing); clicks only what moves the sign-in on, or a cookie banner's own buttons; then only
  * watches. Success needs a new page that offers to sign out, with no password field and no 2FA
  * prompt; a 2FA prompt is left to the owner and waited for; when it can't tell, the attempt ends as
- * "submitted" and the owner finishes the handoff.
+ * "submitted" and the owner finishes in the live view.
  */
 export async function runLearned(
   platform: Platform,
@@ -835,7 +835,7 @@ export async function runLearned(
     return -1;
   }
   async function act(step: Step) {
-    if (!live()) throw new Error("the handoff ended");
+    if (!live()) throw new Error("handed back");
     const before = pageOf(tab.url());
     const sends = step.act === "enter" || (step.act === "click" && !step.optional);
     // An error message the page showed before sending is not about these details.
@@ -850,7 +850,7 @@ export async function runLearned(
         secret = null;
       } else typedUser = true;
     } else {
-      if (!live()) throw new Error("the handoff ended");
+      if (!live()) throw new Error("handed back");
       if (step.act === "click") {
         clicks++;
         if (step.optional) dismissed = true;
@@ -867,7 +867,7 @@ export async function runLearned(
 
   try {
     for (;;) {
-      if (!live()) return { status: "cancelled", step: "The handoff ended." };
+      if (!live()) return { status: "cancelled", step: "The desktop was handed back." };
       if (tab.closed()) return sent ? { status: "submitted", step: UNSURE } : { status: "failed", step: "The sign-in tab was closed. Tap Sign in to try again." };
       const now = clock.now();
       const url = tab.url();
@@ -999,7 +999,7 @@ export async function runLearned(
       await clock.sleep(TICK_MS);
     }
   } catch (err) {
-    if (!live()) return { status: "cancelled", step: "The handoff ended." };
+    if (!live()) return { status: "cancelled", step: "The desktop was handed back." };
     if (err instanceof Misplaced) return { status: "failed", step: err.message };
     // Never pass the browser's error on: it is about a page the password was meant for.
     return { status: "failed", step: "The browser stopped answering during sign-in. Finish in the live view, or try again." };

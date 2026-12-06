@@ -80,6 +80,17 @@ export function createHttp(ctx: Ctx) {
     return h && ["pending", "active"].includes(h.status) ? { id: h.id, vm: h.vm } : null;
   }
 
+  /**
+   * What the sign-in panel shows while the owner drives a desktop: the vault's sign-ins for the site
+   * open there. The owner, signed in to the app, also gets how many others there are, to list from
+   * the vault when wanted. `any`: the vault has sign-ins, so another page can bring some up.
+   */
+  async function signInOffer(vm: string, owner: boolean) {
+    const offer = await signin.suggest(vm);
+    const entries = offer.entries.filter((e) => e.match);
+    return { entries, others: owner ? offer.entries.length - entries.length : 0, any: offer.entries.length > 0, host: offer.host, running: signin.running(vm), ended: false };
+  }
+
   function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
     const data = typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body);
     res.writeHead(status, { "Content-Type": typeof body === "string" ? "text/plain; charset=utf-8" : Buffer.isBuffer(body) ? "application/octet-stream" : "application/json", "Cache-Control": "no-store", ...headers });
@@ -254,17 +265,32 @@ export function createHttp(ctx: Ctx) {
         const attempts = vault.history(100).filter((a) => a.handoff === h.id);
         // An ended handoff offers nothing more; `ended` tells the app to stop asking.
         if (h.status !== "pending" && h.status !== "active") return send(res, 200, { entries: [], others: 0, any: false, host: "", attempts, running: signin.running(h.vm), ended: true });
-        const offer = await signin.suggest(h.vm);
-        // The sign-ins for the site open in the desktop, asked for again every few seconds. Whoever
-        // holds only the handoff link (anyone it reached, the model included) learns no more; the
-        // owner also gets how many others there are, to list from the vault when wanted. `any`: the
-        // vault has sign-ins, so another page in the desktop can bring some up.
-        const entries = offer.entries.filter((e) => e.match);
-        return send(res, 200, { entries, others: admin ? offer.entries.length - entries.length : 0, any: offer.entries.length > 0, host: offer.host, attempts, running: signin.running(h.vm), ended: false });
+        // Asked for again every few seconds. Whoever holds only the handoff link (anyone it reached,
+        // the model included) learns no more than the sign-ins for the site open in the desktop.
+        return send(res, 200, { ...(await signInOffer(h.vm, admin)), attempts });
       }
       if (method === "POST") {
         const b = await jsonBody(req);
-        const row = signin.start(h.id, String(b.entry ?? ""), b.username, b.password);
+        const row = signin.start({ handoff: h.id }, String(b.entry ?? ""), b.username, b.password);
+        b.username = b.password = undefined;
+        return send(res, 200, row);
+      }
+    }
+    // The same for the owner who took a desktop over in the app, without a handoff. Owner only: a
+    // handoff link doesn't reach it.
+    if ((m = path.match(/^\/vms\/([a-z0-9-]+)\/signin$/))) {
+      if (!admin) throw new HttpError(401, "unauthorized");
+      const vm = core.getVm(m[1]);
+      if (!vm) throw new HttpError(404, "no such desktop");
+      if (method === "GET") {
+        const attempts = vault.history(100).filter((a) => a.vm === vm.name && !a.handoff);
+        // Handed back to Claude: nothing is offered until the owner takes over again.
+        if (vm.controller !== "human") return send(res, 200, { entries: [], others: 0, any: false, host: "", attempts, running: signin.running(vm.name), ended: true });
+        return send(res, 200, { ...(await signInOffer(vm.name, true)), attempts });
+      }
+      if (method === "POST") {
+        const b = await jsonBody(req);
+        const row = signin.start({ vm: vm.name }, String(b.entry ?? ""), b.username, b.password);
         b.username = b.password = undefined;
         return send(res, 200, row);
       }
