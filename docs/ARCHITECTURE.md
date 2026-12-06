@@ -169,17 +169,24 @@ be kept in the app, so a login is one tap instead of typing, in a handoff or a t
     the server, with locators holding any of them dropped. Claude answers with element numbers from
     the summary.
   - *What a plan can do* is checked by the server, whoever made it: the username goes only into a
-    text input and the password only into a password input, each once. Clicks hit only buttons and
-    links on the same site, at most 8: a sign-in or continue button (`signInButton`), a banner's
-    own close or reject button, a notice's OK. Never a password reset, sign-in help, registration,
-    sign-out, cancel, payment, order, transfer, deletion or another provider's sign-in (`refused`).
-    Cookie banners are closed by rejecting optional cookies where the banner offers it.
+    text input and the password only into a password input, each once. Never into a password input
+    for a new password or its confirmation (`fresh` in `pageOp`): one named or labelled so, or
+    marked `autocomplete="new-password"` beside another password input or under a heading that sets
+    a password. A lone sign-in field with that mark (some sites use it to keep autofill away) stays
+    usable. The rules leave the rest of such a form alone too, so a registration next to a sign-in
+    is not filled in, and a page that asks for nothing but a new password ends the attempt for the
+    owner to finish. Clicks hit only buttons and links on the same site, at most 8: a sign-in or
+    continue button (`signInButton`), a banner's own close or reject button, a notice's OK. Never a
+    password reset, sign-in help, registration, sign-out, cancel, payment, order, transfer, deletion
+    or another provider's sign-in (`refused`). Cookie banners are closed by rejecting optional
+    cookies where the banner offers it.
   - *Done* is judged carefully. After the details are sent, a code or app-approval prompt is passed
     on to the owner and waited for. Success needs evidence: a new page with no password field and
     no such prompt that offers a way to sign out, in three checks in a row. An error the site shows
-    after sending, or a password field still there 15 seconds after sending, fails the attempt, and
-    the password is not typed again. Anything less clear (a form that only goes away, a page that
-    stays ambiguous) ends it as *submitted*: the owner checks the live view and keeps the desktop.
+    after sending, a page that asks for a new password, or a password field still there 15 seconds
+    after sending fails the attempt, and the password is not typed again. Anything less clear (a
+    form that only goes away, a page that stays ambiguous) ends it as *submitted*: the owner checks
+    the live view and keeps the desktop.
     Kept steps count as working (`last_ok_at`) only after a confirmed sign-in.
 - **The model is out.** While a sign-in runs, the desktop's screen is held: every screen and
   browser tool refuses, on top of the takeover lock. Handing the desktop back (Done, Hand back to

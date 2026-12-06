@@ -31,7 +31,7 @@ const fastClock = () => {
 
 // ---- fake sites ----------------------------------------------------------------------------------
 
-type El = { kind: PageEl["kind"]; css: string; type?: string; id?: string; name?: string; autocomplete?: string; label?: string; text?: string; host?: string; form?: number; consent?: boolean; disabled?: () => boolean; press?: () => void };
+type El = { kind: PageEl["kind"]; css: string; type?: string; id?: string; name?: string; autocomplete?: string; label?: string; text?: string; host?: string; form?: number; consent?: boolean; fresh?: boolean; disabled?: () => boolean; press?: () => void };
 type Stage = { url: string; els: El[]; headings?: string[]; alerts?: string[]; twofa?: boolean; onState?: () => void };
 
 /** A site as a LearnTab: its stages hold fake elements, each found by its one CSS selector. */
@@ -74,6 +74,7 @@ function fakeSite(start: string) {
       s.onState?.();
       return {
         password: s.els.filter((e) => e.kind === "password").length,
+        fresh: s.els.filter((e) => e.kind === "password" && e.fresh).length,
         otp: false,
         twofa: !!s.twofa,
         signout: s.els.some((e) => /odhlás|sign ?out|log ?out/i.test(e.text ?? "")),
@@ -82,7 +83,7 @@ function fakeSite(start: string) {
     },
     async info(locs) {
       const e = find(locs);
-      return e && { kind: e.kind, text: e.text ?? "", host: e.host ?? "", disabled: !!e.disabled?.(), consent: !!e.consent, id: e.id ?? "" };
+      return e && { kind: e.kind, text: e.text ?? "", host: e.host ?? "", disabled: !!e.disabled?.(), consent: !!e.consent, fresh: !!e.fresh, id: e.id ?? "" };
     },
     async fill(locs, text, guard, password) {
       const e = find(locs);
@@ -200,6 +201,34 @@ test("the rules: the username alone is sent by its form's button, disabled or no
   const done = ctx("shop.example", { typedUser: true, sentUser: true, typedPass: true });
   assert.deepEqual(rulesPlan(page(el(0, { kind: "password", filled: true })), done).actions, [{ action: "press_enter", element: 0 }]);
   assert.deepEqual(rulesPlan(page(el(0, { kind: "button", text: "Zrušit" })), done), { state: "wait", actions: [], by: "rules" });
+});
+
+test("the rules: never a password input for a new password, nor anything in its form", () => {
+  // A registration before the sign-in on one page: the sign-in's own fields and button.
+  const p = page(
+    el(0, { kind: "text", type: "email", name: "reg_email", autocomplete: "email", form: 0 }),
+    el(1, { kind: "password", type: "password", name: "reg_password", autocomplete: "new-password", fresh: true, form: 0 }),
+    el(2, { kind: "password", type: "password", name: "reg_password2", label: "Heslo znovu", fresh: true, form: 0 }),
+    el(3, { kind: "button", text: "Pokračovat", type: "submit", form: 0 }),
+    el(4, { kind: "text", type: "email", name: "email", form: 1 }),
+    el(5, { kind: "password", type: "password", name: "password", form: 1 }),
+    el(6, { kind: "button", text: "Přihlásit se", type: "submit", form: 1 }),
+  );
+  assert.deepEqual(rulesPlan(p, ctx("shop.example")).actions, [
+    { action: "fill_username", element: 4 },
+    { action: "fill_password", element: 5 },
+    { action: "click", element: 6 },
+  ]);
+  // A form that only sets a new password: nothing to type, not even the username.
+  const setNew = page(
+    el(0, { kind: "text", type: "email", autocomplete: "username", form: 0 }),
+    el(1, { kind: "password", type: "password", autocomplete: "new-password", fresh: true, form: 0 }),
+    el(2, { kind: "password", type: "password", autocomplete: "new-password", fresh: true, form: 0 }),
+    el(3, { kind: "button", text: "Pokračovat", type: "submit", form: 0 }),
+  );
+  const wait = { state: "wait", actions: [], by: "rules" };
+  assert.deepEqual(rulesPlan(setNew, ctx("shop.example")), wait);
+  assert.deepEqual(rulesPlan(setNew, ctx("shop.example", { typedUser: true, sentUser: true })), wait);
 });
 
 test("never clicked: a reset, a registration, a sign-out, a cancel, another provider", () => {
@@ -321,6 +350,74 @@ test("a two-step sign-in: the username, a Next disabled until it is typed, then 
   assert.deepEqual(site.typed.map((t) => [t.css, t.text]), [["#identifierId", email], ["input[name=Passwd]", SECRET]]);
   assert.deepEqual(site.pressed, ["#next", "#next"]);
   assert.ok(seen.join().includes("[username]") && !seen.join().includes(USER));
+});
+
+test("a site that asks for a new password after the username: the password is never typed, kept steps or not", async () => {
+  const site = fakeSite("user");
+  let next = "pass";
+  site.stages.user = () => ({
+    url: "https://www.shop.example/auth/pages/web/",
+    headings: ["Přihlásit se nebo vytvořit nový účet"],
+    els: [
+      { kind: "text", css: 'input[name="email"]', name: "email", type: "email", autocomplete: "email", label: "E-mailová adresa" },
+      { kind: "button", css: "#next", type: "submit", text: "DÁLE", press: () => site.go(next) },
+    ],
+  });
+  site.stages.pass = () => ({
+    url: "https://www.shop.example/auth/pages/web/",
+    els: [
+      { kind: "password", css: "#password", id: "password", type: "password", autocomplete: "current-password", label: "Heslo" },
+      { kind: "button", css: "#login", type: "submit", text: "Přihlásit se", press: () => site.go("done") },
+    ],
+  });
+  // The same field, now for a new password, and its confirmation (an account moved to a new sign-in, say).
+  site.stages.setnew = () => ({
+    url: "https://www.shop.example/auth/pages/web/",
+    headings: ["Nastavte si nové heslo"],
+    els: [
+      { kind: "password", css: "#password", id: "password", type: "password", autocomplete: "new-password", label: "Nové heslo", fresh: true },
+      { kind: "password", css: "#again", id: "again", type: "password", autocomplete: "new-password", label: "Heslo znovu", fresh: true },
+      { kind: "button", css: "#save", type: "submit", text: "Pokračovat", press: () => site.go("done") },
+    ],
+  });
+  site.stages.done = () => ({ url: "https://www.shop.example/muj-ucet", els: [{ kind: "link", css: "#out", text: "Odhlásit" }] });
+  const platform = platformOf({ platform: "other", url: "https://www.shop.example/auth/pages/web/" });
+  const run = (recipes: ReturnType<typeof store>["recipes"]) =>
+    runLearned(platform, creds, site.tab, () => true, () => {}, { plan: rulesPlanner, recipes, clock: fastClock() });
+  const again = () => {
+    site.typed.length = 0;
+    site.pressed.length = 0;
+    site.go("user");
+  };
+  // Steps learned on the usual sign-in...
+  const { recipes } = store();
+  assert.equal((await run(recipes)).status, "signed_in");
+  assert.equal(recipes.get("shop.example")?.length, 4);
+  // ...then the site wants a new password after the username: neither the kept steps nor the rules type one.
+  next = "setnew";
+  for (const kept of [recipes, store().recipes]) {
+    again();
+    assert.deepEqual(await run(kept), { status: "failed", step: "The site asks to set a new password here, so Tandesk typed none. Finish in the live view." });
+    assert.deepEqual(site.typed.map((t) => [t.css, t.text]), [['input[name="email"]', USER]]);
+    assert.deepEqual(site.pressed, ["#next"]);
+  }
+});
+
+test("a site that asks for a new password once signed in says so; the password was typed once", async () => {
+  const site = bankSite();
+  site.noBanner();
+  site.stages.approve = () => ({
+    url: "https://identita.banka.example/heslo/zmena",
+    headings: ["Platnost hesla vypršela"],
+    els: [
+      { kind: "password", css: "#n1", type: "password", autocomplete: "new-password", label: "Nové heslo", fresh: true },
+      { kind: "password", css: "#n2", type: "password", autocomplete: "new-password", label: "Nové heslo znovu", fresh: true },
+      { kind: "button", css: "#save", text: "Uložit" },
+    ],
+  });
+  const out = await runLearned(site.platform, creds, site.tab, () => true, () => {}, { plan: rulesPlanner, recipes: store().recipes, clock: fastClock() });
+  assert.deepEqual(out, { status: "failed", step: "The site asks for a new password. Choose it in the live view." });
+  assert.deepEqual(site.typed.filter((t) => t.text === SECRET).map((t) => t.css), ["#password"]);
 });
 
 test("a wrong password is typed once and reported, never typed again", async () => {

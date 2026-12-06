@@ -36,6 +36,11 @@ export type Clock = { now(): number; sleep(ms: number): Promise<void> };
 export const realClock: Clock = { now: () => Date.now(), sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)) };
 export type Outcome = { status: "signed_in" | "submitted" | "failed" | "cancelled"; step: string };
 const UNSURE = "Tandesk sent your details but can't tell whether you're signed in. Check the live view.";
+/** A page that asks for a new password: before the password (a registration, a reset), and after it (an expired one). */
+const NEW_BEFORE = "The site asks to set a new password here, so Tandesk typed none. Finish in the live view.";
+const NEW_AFTER = "The site asks for a new password. Choose it in the live view.";
+/** How long a page must keep asking for a new password, and nothing else, before the attempt stops. */
+const FRESH_MS = 2_000;
 
 /** One way to find an element: a CSS selector, and the text the element must show, if any. */
 export type Locator = { css: string; text?: string };
@@ -67,16 +72,18 @@ export type PageEl = {
   disabled?: boolean;
   consent?: boolean;
   filled?: boolean;
+  /** A password input for a new password (a registration's, a reset's, a change's, or its confirmation). */
+  fresh?: boolean;
   locs: Locator[];
 };
 export type PageSummary = { url: string; title: string; headings: string[]; alerts: string[]; els: PageEl[] };
 /**
- * After sending: visible password fields; whether the page asks for a code or an approval, offers to
- * sign out (the sign of being in), or shows an error message.
+ * After sending: visible password fields, and how many of them are for a new password; whether the
+ * page asks for a code or an approval, offers to sign out (the sign of being in), or shows an error.
  */
-export type PageState = { password: number; otp: boolean; twofa: boolean; signout: boolean; error: boolean };
-/** An element just before it is used: what it is and says, where it leads, whether it sits in a cookie banner. */
-export type ElInfo = { kind: Kind | ""; text: string; host: string; disabled: boolean; consent: boolean; id: string };
+export type PageState = { password: number; fresh: number; otp: boolean; twofa: boolean; signout: boolean; error: boolean };
+/** An element just before it is used: what it is and says, where it leads, whether it sits in a cookie banner or takes a new password. */
+export type ElInfo = { kind: Kind | ""; text: string; host: string; disabled: boolean; consent: boolean; fresh: boolean; id: string };
 
 /** What a learned sign-in needs from a browser tab. Kept small so the steps can be tested without one. */
 export interface LearnTab {
@@ -123,6 +130,13 @@ const PAGE = {
   /** A word of a code input's name; and words that make a short input something else (a postcode, a promo code, a count). */
   otp: "^(otp|codes?|k[oó]d[uy]?|pin|sms|token|totp|mfa|2fa|otc|passcode|verification|verify|ověření|ověřovací|overeni|overovaci)$",
   notOtp: "^(zip|post|psč|psc|promo|coupon|discount|voucher|gift|qty|quantity|amount|count|množ|mnoz|počet|pocet|částk|castk|price|cena|search|hledat|year|rok|month|měsíc|day|den|age|věk)",
+  /**
+   * A word of a password input for a new password or its confirmation (matched at a word's start), and
+   * words of a page that sets a password.
+   */
+  fresh: "^(new|nov[áéýoe]|confirm|potvr|zopak|repeat|retype|again|znovu|znova|kontrol|ověř|overen|verif|neu|wiederhol|bestätig)",
+  freshPage:
+    "nov[ée]ho hesla|nov[ée] heslo|(nastav|vytvo[řr]|zvol|změ[nň]|zmen)[a-zěščřžýáíéúůňťď]* (si )?(nov[ée] )?heslo|zm[ěe]n[ay] hesla|obnov[a-zěščřžýáíéúůňťď]* hesl|new password|(set|create|choose|change|reset) (up )?(a |an |your |the )?(new )?password|neues passwort|passwort (ändern|festlegen|vergeben|erstellen|zurücksetzen)",
 };
 type PageArg = { op: "summary"; filled: Locator[][] } | { op: "find"; locs: Locator[] } | { op: "info"; locs: Locator[] } | { op: "state" };
 
@@ -241,11 +255,37 @@ export function pageOp(arg: PageArg & { c: typeof PAGE }): unknown {
       return false;
     }
   };
+  const freshWord = new RegExp(c.fresh, "i");
+  const freshPage = new RegExp(c.freshPage, "i");
+  let passwords: number | undefined;
+  let heads: string | undefined;
+  /**
+   * A password input for a new password: named or labelled so, or marked autocomplete="new-password"
+   * beside another password input or under a heading that sets a password (some sign-in forms carry
+   * that mark only to keep a browser's autofill away). One marked current-password never is.
+   */
+  const fresh = (el: Element) => {
+    const h = el as HTMLInputElement;
+    if (h.tagName !== "INPUT" || h.type !== "password") return false;
+    const ac = norm(h.getAttribute("autocomplete")).toLowerCase().split(" ");
+    if (ac.includes("current-password")) return false;
+    const labels = [...(h.labels ?? [])].map((l) => (l as HTMLElement).innerText);
+    for (const id of norm(h.getAttribute("aria-labelledby")).split(" ").filter(Boolean)) labels.push(document.getElementById(id)?.textContent ?? "");
+    const own = [h.id, h.getAttribute("name"), h.getAttribute("aria-label"), h.getAttribute("placeholder"), ...labels]
+      .join(" ")
+      .replace(/([a-z])([A-Z])/g, "$1 $2")
+      .split(/[^\p{L}\p{N}]+/u);
+    if (own.some((w) => !!w && freshWord.test(w))) return true;
+    if (!ac.includes("new-password")) return false;
+    passwords ??= [...document.querySelectorAll('input[type="password"]')].filter(shown).length;
+    heads ??= [document.title, ...[...document.querySelectorAll('h1, h2, h3, h4, legend, [role="heading"]')].filter(shown).slice(0, 10).map((e) => norm((e as HTMLElement).innerText).slice(0, 120))].join(" | ");
+    return passwords >= 2 || freshPage.test(heads);
+  };
 
   if (arg.op === "find") return find(arg.locs);
   if (arg.op === "info") {
     const el = find(arg.locs);
-    return el && { kind: kind(el), text: textOf(el), host: hostOf(el), disabled: disabled(el), consent: inBanner(el), id: el.id.slice(0, 60) };
+    return el && { kind: kind(el), text: textOf(el), host: hostOf(el), disabled: disabled(el), consent: inBanner(el), fresh: fresh(el), id: el.id.slice(0, 60) };
   }
   if (arg.op === "state") {
     const inputs = [...document.querySelectorAll("input")].filter(shown);
@@ -287,6 +327,7 @@ export function pageOp(arg: PageArg & { c: typeof PAGE }): unknown {
       .some((e) => failure.test(norm((e as HTMLElement).innerText).slice(0, 300)));
     return {
       password: inputs.filter((e) => e.type === "password").length,
+      fresh: inputs.filter((e) => e.type === "password" && fresh(e)).length,
       otp: inputs.some((e) => e.getAttribute("autocomplete") === "one-time-code" || (e.maxLength >= 4 && e.maxLength <= 8 && codeLike(e))) || (boxes.length >= 4 && boxes.length <= 8),
       twofa: new RegExp(c.twofa, "i").test((document.body?.innerText ?? "").slice(0, 20_000)),
       signout,
@@ -324,6 +365,7 @@ export function pageOp(arg: PageArg & { c: typeof PAGE }): unknown {
       disabled: disabled(el) || undefined,
       consent: inBanner(el) || undefined,
       filled: typedInto.has(el) || undefined,
+      fresh: (k === "password" && fresh(el)) || undefined,
       locs: locsOf(el, k),
     };
   });
@@ -475,7 +517,7 @@ export function cleanSummary(raw: PageSummary, username: string, password = ""):
       if (v) el[k] = v;
     }
     if (typeof e.maxlength === "number") el.maxlength = e.maxlength;
-    for (const k of ["disabled", "consent", "filled"] as const) if (e[k] === true) el[k] = true;
+    for (const k of ["disabled", "consent", "filled", "fresh"] as const) if (e[k] === true) el[k] = true;
     els.push(el);
   }
   const list = (v: unknown, max: number) => (Array.isArray(v) ? v.slice(0, 5).map((s) => str(s, max) ?? "").filter(Boolean) : []);
@@ -541,6 +583,19 @@ function submitFor(els: PageEl[], field: PageEl, site: string) {
   return inForm.find((e) => e.i > field.i) ?? inForm[0] ?? buttons.find((e) => e.i > field.i) ?? ok.find((e) => e.i > field.i);
 }
 
+/**
+ * The inputs a sign-in may type into: none filled already, none in a banner, no search box, and no
+ * password input for a new password nor anything in its form (a registration beside the sign-in).
+ */
+function signInInputs(els: PageEl[]) {
+  const freshForms = new Set(els.filter((e) => e.kind === "password" && e.fresh && e.form >= 0).map((e) => e.form));
+  const ok = (e: PageEl) => !e.filled && !e.consent && !e.disabled && !e.fresh && !freshForms.has(e.form);
+  return {
+    passwords: els.filter((e) => e.kind === "password" && ok(e)),
+    users: els.filter((e) => e.kind === "text" && ok(e) && e.type !== "search" && !SEARCH_HINT.test(`${e.id ?? ""} ${e.name ?? ""} ${e.placeholder ?? ""} ${e.aria ?? ""}`)),
+  };
+}
+
 /** The fixed rules: a banner out of the way, the username, the password, the form's own button. */
 export function rulesPlan(page: PageSummary, ctx: PlanContext): Plan {
   const els = page.els;
@@ -554,9 +609,8 @@ export function rulesPlan(page: PageSummary, ctx: PlanContext): Plan {
     const pick = banner.find((e) => REJECT.test(words(e)) || REJECT.test(e.id ?? "")) ?? banner.find((e) => NOTICE.test(words(e))) ?? banner.find((e) => ACCEPT.test(words(e)));
     if (pick) actions.push({ action: "dismiss", element: pick.i });
   }
-  const fields = els.filter((e) => (e.kind === "text" || e.kind === "password") && !e.filled && !e.consent && !e.disabled);
-  const pass = ctx.typedPass ? undefined : fields.find((e) => e.kind === "password");
-  const userish = fields.filter((e) => e.kind === "text" && e.type !== "search" && !SEARCH_HINT.test(`${e.id ?? ""} ${e.name ?? ""} ${e.placeholder ?? ""} ${e.aria ?? ""}`));
+  const { passwords, users: userish } = signInInputs(els);
+  const pass = ctx.typedPass ? undefined : passwords[0];
   if (pass) {
     if (ctx.hasUsername && !ctx.typedUser) {
       const before = userish.filter((e) => e.i < pass.i);
@@ -599,7 +653,7 @@ const SYSTEM = `You work out how to sign in to a website for the person who owns
 
 Answer with the next actions, by element number, in order:
 - fill_username: type the account's username into this text input.
-- fill_password: type the password into this password input.
+- fill_password: type the password into this password input, never one marked fresh (it takes a new password: a registration, a reset or a change).
 - click: press a button or link that moves the sign-in on (Next, Sign in, a "Password" tab, "Use another account"). Tandesk ignores clicks on anything else.
 - dismiss: close a cookie or notice banner that is in the way, rejecting optional cookies where it can.
 - press_enter: press Enter in a filled input, when its form has no button to send it.
@@ -657,7 +711,7 @@ export function claudePlanner(opts: { apiKey: string; model: string; fetch?: typ
 
 function stepFor(a: PlanAction, el: PageEl): Step | null {
   if (a.action === "fill_username") return el.kind === "text" ? { act: "fill", field: "username", locs: el.locs } : null;
-  if (a.action === "fill_password") return el.kind === "password" ? { act: "fill", field: "password", locs: el.locs } : null;
+  if (a.action === "fill_password") return el.kind === "password" && !el.fresh ? { act: "fill", field: "password", locs: el.locs } : null;
   if (a.action === "press_enter") return el.kind === "text" || el.kind === "password" ? { act: "enter", locs: el.locs } : null;
   if (el.kind !== "button" && el.kind !== "link") return null;
   return a.action === "dismiss" ? { act: "click", locs: el.locs, optional: true } : { act: "click", locs: el.locs };
@@ -794,6 +848,7 @@ export async function runLearned(
   let good = 0;
   let bad = 0;
   let told = false;
+  let freshAt: number | null = null;
 
   const save = () => {
     if (saved) return;
@@ -810,7 +865,7 @@ export async function runLearned(
     if (!el || el.disabled || !live()) return false;
     if (step.act === "fill") {
       if (step.field === "username") return el.kind === "text" && !!secret?.username && !typedUser;
-      return el.kind === "password" && !!secret && typedPass === null && clock.now() - t0 <= PASSWORD_HOLD_MS;
+      return el.kind === "password" && !el.fresh && !!secret && typedPass === null && clock.now() - t0 <= PASSWORD_HOLD_MS;
     }
     if (step.act === "enter") return el.kind === "text" || el.kind === "password";
     if ((el.kind !== "button" && el.kind !== "link") || clicks >= MAX_CLICKS || refused(el.text, site) || (!!el.host && siteOf(el.host) !== site)) return false;
@@ -885,6 +940,8 @@ export async function runLearned(
             save();
             report("Confirm the sign-in on your phone, or enter the code in the live view.");
           }
+          // The page wants a new password now (the saved one expired, say): the owner sets it.
+          if (st.fresh > 0 && st.fresh === st.password && !waiting && since > FRESH_MS) return { status: "failed", step: NEW_AFTER };
           if (st.password > 0 && !waiting && since > ASKED_AGAIN_MS) {
             return { status: "failed", step: "The site asked for the password again. Check the saved password, or finish in the live view." };
           }
@@ -970,6 +1027,17 @@ export async function runLearned(
       misses = 0;
       const page = cleanSummary(raw, username, secret?.password ?? "");
       if (page.els.some((e) => (e.kind === "text" || e.kind === "password") && !e.consent)) sawForm = true;
+      // A form for a new password (a registration, a reset) never gets the saved one. Once nothing is
+      // left to type but into it, the owner takes over.
+      const inputs = signInInputs(page.els);
+      const asksNew = page.els.some((e) => e.kind === "password" && e.fresh && !e.consent && !e.disabled);
+      if (secret && asksNew && !inputs.passwords.length && !(username && !typedUser && inputs.users.length)) {
+        freshAt ??= now;
+        if (now - freshAt >= FRESH_MS) return { status: "failed", step: NEW_BEFORE };
+        await clock.sleep(TICK_MS);
+        continue;
+      }
+      freshAt = null;
       const sig = JSON.stringify(page.els.map((e) => [e.kind, e.id, e.name, e.text, e.disabled, e.filled]));
       if (sig === waitedOn && clock.now() - waitedAt < REPLAN_MS) {
         await clock.sleep(TICK_MS);
