@@ -142,3 +142,8 @@ table.seen th { font-weight: 500; color: var(--muted); }
 .ctl-keys button { flex: 0 0 auto; }
 .ctl-help { margin: 0; }
 .controls[hidden] { display: none; }
+.fill-row { display: grid; gap: 6px; }
+.fill-row + .fill-row { border-top: 1px solid var(--line); padding-top: 10px; }
+.fill-keys { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.controls .fill-keys button { white-space: normal; padding: 6px 8px; line-height: 1.2; }
+.stage:fullscreen .fill, .stage.full .fill { max-height: 30vh; }

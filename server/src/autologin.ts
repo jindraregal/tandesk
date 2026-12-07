@@ -374,7 +374,7 @@ export function pageOp(arg: PageArg & { c: typeof PAGE }): unknown {
 }
 
 /** Rejects when `p` takes longer than `ms`. */
-function within<T>(p: Promise<T>, ms = OP_MS): Promise<T> {
+export function within<T>(p: Promise<T>, ms = OP_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("timed out")), ms);
@@ -383,7 +383,7 @@ function within<T>(p: Promise<T>, ms = OP_MS): Promise<T> {
 }
 
 /** Runs in the page: clears every field that holds `text` (all of it, or as much as fits), then takes the cursor out. */
-function wipe(text: string) {
+export function wipe(text: string) {
   for (const el of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")) {
     const v = el.value;
     if (!v || !(v.includes(text) || (el.maxLength > 0 && v === text.slice(0, el.maxLength)))) continue;

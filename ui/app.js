@@ -4,7 +4,7 @@
 //   #/settings    notifications, how to connect Claude
 import { mountViewer } from "/viewer.js";
 import { mountControls, toggleFull } from "/controls.js";
-import { mountSignIn, renderVault } from "/vault.js";
+import { mountFill, mountSignIn, renderVault } from "/vault.js";
 
 const app = document.getElementById("app");
 let state = null;
@@ -298,6 +298,7 @@ async function renderVm(name, params) {
         <button id="drive" class="primary"></button>
         <button id="full">Full screen</button>
       </div>
+      <section id="fill" class="controls fill" hidden></section>
       <section id="controls" hidden></section>
     </div>
     <div class="tabs"><button data-tab="activity" class="on">Activity</button><button data-tab="files">Files</button><button data-tab="manage">Manage</button></div>
@@ -331,8 +332,19 @@ async function renderVm(name, params) {
     // A later call (handed back, or taken over again meanwhile) owns the card now.
     if (el.isConnected) signinCard.hidden = !el.childElementCount;
   };
+  // Under the live view, whenever the owner drives: fill a saved sign-in into the field they tapped.
+  const fillPanel = app.querySelector("#fill");
+  const paintFill = () => {
+    fillPanel.hidden = true;
+    fillPanel.replaceChildren();
+    if (!human) return;
+    const el = document.createElement("div");
+    fillPanel.append(el);
+    mountFill(el, handoff ? { handoff: handoff.id } : { vm: name }, { toast, panel: fillPanel });
+  };
   paintDrive();
   paintSignIn();
+  paintFill();
   drive.addEventListener("click", action(async () => {
     if (human && handoff) return app.querySelector("#done").click();
     await api(`/vms/${name}/${human ? "release" : "takeover"}`, { method: "POST" });
@@ -340,6 +352,7 @@ async function renderVm(name, params) {
     viewer.setViewOnly(!human);
     paintDrive();
     paintSignIn();
+    paintFill();
   }));
   app.querySelector("#done")?.addEventListener("click", action(async () => {
     await api(`/handoffs/${handoff.id}/done`, { method: "POST", body: { note: app.querySelector("#note").value || null } });

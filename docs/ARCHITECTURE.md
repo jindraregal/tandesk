@@ -157,6 +157,19 @@ be kept in the app, so a login is one tap instead of typing, in a handoff or a t
   when the handoff or the takeover ends. It returns those sign-ins only, so the handoff link (which
   the model sees) tells nothing about the rest of the vault. The owner, signed in to the app, also
   gets how many others there are and can unfold them, listed from the vault.
+- **Filling a field by hand.** For a page the steps don't fit, the panel under the live view lists the
+  same sign-ins (and, for the owner, finds others in the vault) with **Fill username**, **Fill password**
+  and **Fill all + Enter**. The owner taps the field in the live view first; with nothing tapped, the
+  page's password field is meant. The device opens the box and posts only what is filled, once, to
+  `/api/handoffs/<id>/fill` or `/api/vms/<name>/fill` (owner only); `fill.ts` types it over CDP where
+  the cursor is, never with the desktop's own keyboard tool (`xdotool`), whose arguments any process on
+  the desktop can read. A username goes into the text field with the cursor (or the one before the
+  password field), a password only into a password field, and Enter only after both. Only over https,
+  on the sign-in's own site as above; on another host nothing is typed until the owner confirms that
+  host on the device, for that one fill. As in a sign-in, Claude's screen and browser tools wait
+  meanwhile, the server checks right before typing that the owner still drives and the field still has
+  the cursor, and afterwards that the text landed there, else it clears it from every field. Password
+  fields are emptied when the desktop is handed back.
 - **Learned steps for other sites.** Built-in platforms have fixed steps. For any other site,
   `autologin.ts` works the steps out from the page and keeps them per site (`signin_recipes`):
   which fields and buttons, as CSS locators, never a value. Later attempts replay them without

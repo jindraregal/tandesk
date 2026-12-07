@@ -1,7 +1,7 @@
 // The page behind a handoff link: one desktop's live view with input, and a Done button.
 import { mountViewer } from "/viewer.js";
 import { mountControls, toggleFull } from "/controls.js";
-import { mountSignIn } from "/vault.js";
+import { mountFill, mountSignIn } from "/vault.js";
 const toast = (msg) => {
   const t = Object.assign(document.createElement("div"), { className: "toast", textContent: msg });
   document.body.append(t);
@@ -37,6 +37,9 @@ if (!res.ok) {
     over();
   };
   mountSignIn(document.getElementById("signin"), { handoff: id }, { toast, onDone: over, settingsLink: false });
+  const fill = Object.assign(document.createElement("section"), { id: "fill", className: "controls fill", hidden: true });
+  document.getElementById("controls").before(fill);
+  mountFill(fill, { handoff: id }, { toast });
   mountControls(document.getElementById("controls"), h.vm, { viewer, toast });
   document.getElementById("full").onclick = () => toggleFull(document.getElementById("stage"));
 }

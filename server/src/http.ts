@@ -295,6 +295,26 @@ export function createHttp(ctx: Ctx) {
         return send(res, 200, row);
       }
     }
+    // Filling a field by hand: one sign-in's username, password or both, typed where the owner's
+    // cursor is (fill.ts). For whoever holds the handoff, or the owner in a takeover.
+    if ((m = path.match(/^\/(handoffs|vms)\/([\w-]+)\/fill$/)) && method === "POST") {
+      let scope: { handoff: string } | { vm: string };
+      if (m[1] === "handoffs") {
+        if (!admin && handoff?.id !== m[2]) throw new HttpError(401, "unauthorized");
+        if (!core.getHandoff(m[2])) throw new HttpError(404, "not found");
+        scope = { handoff: m[2] };
+      } else {
+        if (!admin) throw new HttpError(401, "unauthorized");
+        if (!core.getVm(m[2])) throw new HttpError(404, "no such desktop");
+        scope = { vm: m[2] };
+      }
+      const b = await jsonBody(req);
+      try {
+        return send(res, 200, await signin.fill(scope, String(b.entry ?? ""), b.what, b.username, b.password, b.confirm));
+      } finally {
+        b.username = b.password = undefined;
+      }
+    }
     if ((m = path.match(/^\/signins\/([\w-]+)$/)) && method === "GET") {
       const row = signin.get(m[1]);
       if (!row || (!admin && handoff?.id !== row.handoff)) throw new HttpError(admin ? 404 : 401, admin ? "not found" : "unauthorized");

@@ -1,6 +1,7 @@
 // Importing a password export: the CSV is read and sealed in the browser (ui/vault-import.js, run
 // here in Node), and only sealed boxes, addresses and names made from them reach the server. Also the
-// batch and bulk routes the import and the clean-up use, and what a handoff link alone may see.
+// batch and bulk routes the import and the clean-up use, what a handoff link alone may see, and who
+// may fill a field by hand.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
@@ -313,4 +314,46 @@ test("a device's boxes come in one request, to the owner only; a handoff offers 
   // Every sign-in turned off: nothing to offer, and the app stops asking.
   for (const id of ["ent_google001", "ent_bank00001", "ent_bank00002", "ent_shop00001"]) await s.call(`/vault/entries/${id}/enabled`, { method: "POST", body: { on: false } });
   assert.equal((await offer(grant)).any, false);
+});
+
+test("filling by hand: only whoever drives the desktop, one sign-in at a time", async () => {
+  const s = await server();
+  const phone = await s.device("phone");
+  const e = { id: "ent_portal001", platform: "other", url: "https://ppm.portal.example/" };
+  await s.call("/vault/entries", { method: "POST", body: { ...e, label: "Portal", sealed: { [phone.dev.id]: await vc.seal(e, phone.dev, { username: "alice", password: "pw" }) } } });
+  s.db.run("INSERT INTO vms (name, size, controller, created_by, created_at, last_active_at) VALUES ('desk1', 'small', 'agent', 'test', 0, 0)");
+  const body = { entry: e.id, what: "all", username: "alice", password: "pw" };
+  const fill = (path: string, who?: string, b: object = body) => s.raw(path, { method: "POST", body: b, ...(who === undefined ? {} : { who }) });
+  const error = async (r: Promise<{ status: number; body: any }>) => { const x = await r; assert.equal(x.status, 400); return x.body.error as string; };
+
+  assert.equal((await fill("/vms/desk1/fill", "")).status, 401);
+  assert.equal((await fill("/vms/nodesk/fill")).status, 404);
+  // Claude has the desktop: the owner takes it over first.
+  assert.match(await error(fill("/vms/desk1/fill")), /Take over the desktop first/);
+
+  // A handoff link (opening it hands the desktop over) fills on its own handoff only, never through
+  // the owner's route.
+  const h = await s.core.requestHuman({ sessionId: "s", label: "claude" }, "desk1", "Sign in to the portal");
+  const redeemed = await fetch(s.base + new URL(h.link).pathname, { redirect: "manual" });
+  const grant = redeemed.headers.get("set-cookie")!.split(";")[0];
+  assert.equal((await fill("/handoffs/hnd_someother/fill", grant)).status, 401);
+  assert.equal((await fill("/vms/desk1/fill", grant)).status, 401);
+
+  assert.match(await error(fill(`/handoffs/${h.id}/fill`, grant, { ...body, what: "everything" })), /username, the password or all/);
+  assert.match(await error(fill(`/handoffs/${h.id}/fill`, grant, { ...body, entry: "ent_nonexistent" })), /No such vault entry/);
+  assert.match(await error(fill(`/handoffs/${h.id}/fill`, grant, { entry: e.id, what: "password" })), /did not open to a password/);
+  assert.match(await error(fill(`/handoffs/${h.id}/fill`, grant, { entry: e.id, what: "username", password: "pw" })), /did not open to a username/);
+  // Past every check, to the desktop's browser (none in this test); a failure leaves nothing held,
+  // so the next try, also the owner's, gets as far.
+  for (const [path, who] of [[`/handoffs/${h.id}/fill`, grant], ["/vms/desk1/fill", undefined]] as const) {
+    assert.match(await error(fill(path, who)), /browser didn't answer/);
+  }
+  // A sign-in turned off in Settings is not filled either.
+  await s.call(`/vault/entries/${e.id}/enabled`, { method: "POST", body: { on: false } });
+  assert.match(await error(fill("/vms/desk1/fill")), /turned off in Settings/);
+  // Handed back to Claude: the link is over, and the owner gets nothing either.
+  s.core.finishHandoff(h.id, null);
+  assert.equal((await fill(`/handoffs/${h.id}/fill`, grant)).status, 401);
+  assert.match(await error(fill(`/handoffs/${h.id}/fill`)), /Open the handoff first/);
+  assert.match(await error(fill("/vms/desk1/fill")), /Take over the desktop first/);
 });

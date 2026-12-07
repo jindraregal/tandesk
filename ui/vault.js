@@ -1,6 +1,6 @@
 // The sign-in vault in the app: this device's keys (IndexedDB, non-extractable), the Settings
 // section (the sign-ins with search, editing and tidying up, and importing a password export), and
-// the "Sign in …" buttons while the owner drives a desktop. Usernames and passwords exist in
+// the "Sign in …" and "Fill …" buttons while the owner drives a desktop. Usernames and passwords exist in
 // plaintext only on this device: to seal them, to show usernames, and for the moment of handing one
 // to the server to type.
 import { fingerprint, makeDeviceKeys, open, seal, signApproval } from "/vault-crypto.js";
@@ -765,6 +765,172 @@ export async function mountSignIn(el, target, { toast, onDone, settingsLink = tr
       if (!busy && el.isConnected && viewOf(next) !== view) {
         data = next;
         render();
+        names();
+      }
+    } catch {}
+  }, 3000);
+}
+
+/**
+ * Filling by hand, in the panel under the live view while the owner drives: for each sign-in saved
+ * for the site open in the desktop, and any other the owner finds by searching the vault, buttons
+ * that type its username, its password, or both and Enter, into the field the owner tapped there.
+ * This device opens the box and posts only what is filled; the server types it (fill.ts). `panel`
+ * is shown while there is something to offer. Renders nothing without sign-ins or this device's keys.
+ */
+export async function mountFill(el, target, { toast, panel = el }) {
+  const base = target.handoff ? `/handoffs/${enc(target.handoff)}` : `/vms/${enc(target.vm)}`;
+  let data;
+  try {
+    data = await call(`${base}/signin`);
+  } catch {
+    return;
+  }
+  const me = data.any ? await localDevice() : null;
+  if (!me || !el.isConnected) return;
+  let busy = false;
+  let view = "";
+  /** All the owner's sign-ins, read from the vault at the first search. */
+  let rest = null;
+  let searches = 0;
+  const viewOf = (d) => JSON.stringify([d.host, d.others, d.entries.map((e) => [e.id, e.label, e.updated_at])]);
+  const part = (role) => el.querySelector(`[data-role="${role}"]`);
+  const say = (s) => {
+    const out = part("step");
+    if (out) out.textContent = s ?? "";
+  };
+  const lock = (on) => el.querySelectorAll("[data-fill]").forEach((b) => (b.disabled = on));
+  const row = (e, first) => `<div class="fill-row" data-entry="${esc(e.id)}">
+      <div class="ellipsis small"><b>${esc(e.label)}</b>${nameOf(e) ? ` · ${esc(nameOf(e))}` : ""}</div>
+      <div class="fill-keys">
+        <button type="button" data-fill="username">Fill username</button>
+        <button type="button" data-fill="password">Fill password</button>
+        <button type="button" data-fill="all"${first ? ` class="primary"` : ""}>Fill all + Enter</button>
+      </div>
+    </div>`;
+
+  el.innerHTML = `<div class="stack">
+      <div class="small muted" data-role="head"></div>
+      <div class="stack" data-role="here"></div>
+      ${data.others ? `<input type="search" data-role="q" placeholder="Search the vault" aria-label="Search the vault" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="stack" data-role="found"></div>` : ""}
+      <div class="small muted" data-role="step" aria-live="polite"></div>
+    </div>`;
+
+  function paintHere() {
+    view = viewOf(data);
+    const here = data.entries;
+    part("head").textContent = here.length
+      ? "Tap a field in the screen, then fill it from the vault."
+      : `${data.host ? `No saved sign-in for ${data.host}. ` : ""}Search the vault, tap a field in the screen, then fill it.`;
+    part("here").innerHTML = here.map((e, i) => row(e, i === 0)).join("");
+    panel.hidden = !(here.length || data.others);
+    lock(busy);
+  }
+
+  async function paintFound() {
+    const seq = ++searches;
+    const out = part("found");
+    if (!out) return;
+    const words = (part("q")?.value ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return void (out.innerHTML = "");
+    if (!rest) {
+      out.innerHTML = `<span class="small muted">Loading…</span>`;
+      try {
+        rest = (await call("/vault")).entries.filter((e) => e.enabled);
+      } catch (err) {
+        if (seq === searches) out.textContent = err.message;
+        return;
+      }
+    }
+    const here = new Set(data.entries.map((e) => e.id));
+    const list = rest
+      .filter((e) => !here.has(e.id) && words.every((w) => `${e.label} ${e.url ?? ""} ${e.site ?? ""} ${nameOf(e)}`.toLowerCase().includes(w)))
+      .sort((a, b) => a.label.localeCompare(b.label) || nameOf(a).localeCompare(nameOf(b)));
+    const shown = list.slice(0, 6);
+    const draw = () => {
+      if (seq !== searches || !el.isConnected) return;
+      const more = list.length > shown.length ? `<div class="small muted">${list.length - shown.length} more: type more to narrow them down.</div>` : "";
+      part("found").innerHTML = shown.map((e) => row(e, false)).join("") + more || `<span class="small muted">Nothing matches.</span>`;
+      lock(busy);
+    };
+    draw();
+    if (await readAll(shown, me).catch(() => false)) draw();
+  }
+
+  const where = (e) => {
+    try {
+      return e.site || new URL(e.url).hostname;
+    } catch {
+      return "";
+    }
+  };
+  const said = (out) => `Filled the ${out.filled.join(" and ")}${out.entered ? " and pressed Enter" : ""}.`;
+
+  async function fill(entry, what) {
+    busy = true;
+    lock(true);
+    say("Opening it on this device…");
+    let secret = null;
+    try {
+      secret = await openEntry(entry, me);
+      // A host outside the sign-in's site gets nothing until the owner says yes to it here.
+      let host;
+      for (;;) {
+        const body = { entry: entry.id, what, confirm: host };
+        if (what !== "password") body.username = secret.username ?? "";
+        if (what !== "username") body.password = secret.password ?? "";
+        const out = await call(`${base}/fill`, { method: "POST", body });
+        body.username = body.password = undefined;
+        if (out.status !== "confirm") {
+          say(said(out));
+          toast(said(out));
+          return;
+        }
+        const saved = where(entry);
+        if (host || !confirm(`The field is on ${out.host}, but ${entry.label} is saved for ${saved || "another site"}. Fill it in there anyway? Only if ${out.host} belongs to the same service.`)) {
+          say("Nothing was filled.");
+          return;
+        }
+        host = out.host;
+      }
+    } catch (err) {
+      say(/operation|decrypt/i.test(err.message) ? "This device could not open that password (it was saved for other devices or changed). Save it again in Settings." : err.message);
+    } finally {
+      secret = null;
+      busy = false;
+      lock(false);
+    }
+  }
+
+  el.addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-fill]");
+    if (!b || b.disabled || busy) return;
+    const id = b.closest("[data-entry]")?.dataset.entry;
+    const entry = data.entries.find((e) => e.id === id) ?? rest?.find((e) => e.id === id);
+    if (entry) fill(entry, b.dataset.fill);
+  });
+  let typing;
+  part("q")?.addEventListener("input", () => (clearTimeout(typing), (typing = setTimeout(paintFound, 200))));
+  // Usernames for the rows: this device opens those boxes and keeps only the names.
+  const names = async () => (await readAll(data.entries, me).catch(() => false)) && el.isConnected && paintHere();
+
+  paintHere();
+  names();
+  const timer = setInterval(async () => {
+    if (!el.isConnected) return clearInterval(timer);
+    if (busy || document.hidden) return;
+    try {
+      const next = await call(`${base}/signin`);
+      if (!el.isConnected) return;
+      if (next.ended) {
+        clearInterval(timer);
+        panel.hidden = true;
+        return;
+      }
+      if (!busy && viewOf(next) !== view) {
+        data = next;
+        paintHere();
         names();
       }
     } catch {}

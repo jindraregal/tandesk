@@ -6,11 +6,12 @@
 // ends a handoff by itself. Built-in platforms follow the fixed steps below; any other site follows
 // the steps learned for it (autologin.ts).
 import type { Page } from "playwright-core";
-import { createRecipes, playwrightLearnTab, rulesPlanner, runLearned, type Clock, type LearnTab, type Planner } from "./autologin.ts";
+import { createRecipes, Misplaced, playwrightLearnTab, rulesPlanner, runLearned, type Clock, type LearnTab, type Planner } from "./autologin.ts";
 import type { BrowserApi } from "./browser.ts";
 import { UserError, type Core } from "./core.ts";
 import { randomToken } from "./crypto.ts";
 import type { Db } from "./db.ts";
+import { fillFocused, type FillOutcome, type FillWhat } from "./fill.ts";
 import { mayTypeOn, onLoginPage, platformOf, PLATFORMS, siteOf, siteOfEntry, sitesOf, startsOn, type EntryRow, type Platform, type SignInRow, type Vault } from "./vault.ts";
 
 const TICK_MS = 700;
@@ -176,6 +177,8 @@ export function createSignIn(
   opts: { planner?: Planner; makeLearnTab?: (page: Page) => LearnTab; clock?: Clock; limitMs?: number } = {},
 ) {
   const running = new Set<string>();
+  /** Desktops where a field is being filled by hand (fill): one at a time, never during a sign-in. */
+  const filling = new Set<string>();
   const recipes = createRecipes(db);
   const plan = opts.planner ?? rulesPlanner;
   const makeLearnTab = opts.makeLearnTab ?? playwrightLearnTab;
@@ -211,6 +214,7 @@ export function createSignIn(
     if (typeof password !== "string" || !password || password.length > 1024) throw new UserError("The vault entry did not open to a password.");
     if (typeof username !== "string" || username.length > 512) throw new UserError("The vault entry did not open to a username.");
     if (running.has(vm)) throw new UserError("A sign-in is already running on this desktop.");
+    if (filling.has(vm)) throw new UserError("Tandesk is still filling in a field on this desktop. Try again in a moment.");
     if (handoff) {
       const tries = db.get<{ n: number }>("SELECT count(*) AS n FROM signins WHERE handoff = ?", handoff)!.n;
       if (tries >= MAX_PER_HANDOFF) throw new UserError(`${MAX_PER_HANDOFF} sign-in attempts in this handoff. Finish in the live view.`);
@@ -290,6 +294,62 @@ export function createSignIn(
   }
 
   /**
+   * Type one sign-in's username, password or both where the owner's cursor is in the desktop's
+   * browser, for "all" then press Enter (fill.ts): for pages the sign-in steps don't fit. Like a
+   * sign-in it works only while the owner drives, and the plaintext goes to the browser and nowhere
+   * else. The page must be on the sign-in's site, or on `confirmHost`, another host the owner
+   * allowed for this one fill when asked.
+   */
+  async function fill(scope: SignInScope, entryId: string, what: unknown, username: unknown, password: unknown, confirmHost: unknown): Promise<FillOutcome> {
+    const at = driving(scope);
+    if (!at) throw new UserError("handoff" in scope ? "Open the handoff first: filling works while you have the desktop." : "Take over the desktop first: filling works while you're driving.");
+    if (what !== "username" && what !== "password" && what !== "all") throw new UserError("Fill the username, the password or all.");
+    const kind = what as FillWhat;
+    const entry = vault.entry(entryId);
+    if (!entry) throw new UserError("No such vault entry.");
+    if (!entry.enabled) throw new UserError(`Sign-in to ${entry.label} is turned off in Settings.`);
+    const creds = { username: "", password: "" };
+    if (kind !== "password") {
+      if (typeof username !== "string" || username.length > 512 || (kind === "username" && !username)) throw new UserError("The vault entry did not open to a username.");
+      creds.username = username;
+    }
+    if (kind !== "username") {
+      if (typeof password !== "string" || !password || password.length > 1024) throw new UserError("The vault entry did not open to a password.");
+      creds.password = password;
+    }
+    const { vm } = at;
+    if (running.has(vm)) throw new UserError("A sign-in is running on this desktop. Wait for it to finish.");
+    if (filling.has(vm)) throw new UserError("Tandesk is still filling in the last one.");
+    const platform = platformOf(entry);
+    const other = typeof confirmHost === "string" ? confirmHost.toLowerCase() : "";
+    const allowed = (url: string) => {
+      if (mayTypeOn(platform, url)) return true;
+      try {
+        const u = new URL(url);
+        return !!other && u.protocol === "https:" && u.hostname === other;
+      } catch {
+        return false;
+      }
+    };
+    filling.add(vm);
+    core.holdScreen(vm, true);
+    try {
+      const out = await fillFocused(await browser.visiblePage(vm), kind, creds, { allowed, live: () => live(scope) });
+      if (out.status === "filled") core.log(vm, "you (vault)", `filled the ${out.filled.join(" and ")}${out.entered ? " and pressed Enter" : ""}`, entry.label);
+      return out;
+    } catch (e) {
+      if (e instanceof UserError) throw e;
+      throw new UserError(e instanceof Misplaced ? e.message : "The desktop's browser didn't answer. Try again, or type it in the live view.");
+    } finally {
+      creds.username = creds.password = "";
+      // Handed back meanwhile: a password that went in must not wait there for the model.
+      if (!live(scope)) await browser.clearPasswords(vm).catch(() => {});
+      core.holdScreen(vm, false);
+      filling.delete(vm);
+    }
+  }
+
+  /**
    * The tab to sign in on. The one the owner sees is reused only when it shows the sign-in page
    * itself: for a built-in platform any page of its login hosts, for a learned site the saved page
    * (same host and path). It is reloaded first, so no script put there earlier is still running when
@@ -341,7 +401,7 @@ export function createSignIn(
     return { host, entries: entries.sort((a, b) => rank(b) - rank(a)) };
   }
 
-  return { start, get, suggest, running: (vm: string) => running.has(vm), recipes: { list: recipes.list, forget: recipes.forget } };
+  return { start, fill, get, suggest, running: (vm: string) => running.has(vm), recipes: { list: recipes.list, forget: recipes.forget } };
 }
 
 export type SignIn = ReturnType<typeof createSignIn>;
