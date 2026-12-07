@@ -138,7 +138,10 @@ be kept in the app, so a login is one tap instead of typing, in a handoff or a t
   (`tldts`), so the `www.` and `login.` hosts of one bank count, while another `github.io` page
   or another IP address doesn't. The owner's current tab is reused only when it shows the sign-in
   page itself (a built-in platform's login host; for another site, the saved address's host and
-  path), reloaded so no script put there earlier still runs. Any other page, a bank's payment form
+  path), reloaded so no script put there earlier still runs. A saved address that is a page for
+  setting or resetting a password, registering or confirming something is not a sign-in page:
+  password managers keep the page a password was last saved on, often a password change with a
+  one-time token, so the sign-in starts on that host's front page instead (`startPage`). Any other page, a bank's payment form
   say, is left alone: the sign-in page opens in a new tab and is read once it has loaded. Username
   and password are typed at most once each; the password is dropped if the site hasn't asked for
   it within 90 seconds. Right before typing, the server checks again that the owner still drives

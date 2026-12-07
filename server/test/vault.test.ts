@@ -276,6 +276,18 @@ test("only the saved sign-in page itself is reused: https, the same host and pat
     assert.equal(onLoginPage(bank, url), false, url);
 });
 
+test("a saved page for setting a password, registering or confirming is no place to start: the host's front page is", () => {
+  const start = (url: string) => platformOf({ platform: "other", url }).loginUrl;
+  for (const path of ["/password/change/5f0c2a8e-1d7b-4c1e-9a65-0b6f3a2d9c41", "/account/changePassword", "/zapomenute-heslo", "/zmena-hesla", "/reset/abc123", "/forgot", "/registrace", "/sign-up", "/verify-email/xyz", "/Passwort-%C3%A4ndern", "/invitation/accept", "/login/register", "/users/password/new"])
+    assert.equal(start(`https://app.firma.example${path}`), "https://app.firma.example/", path);
+  for (const url of ["https://app.firma.example/login", "https://identita.banka.example/prihlaseni/", "https://www.shop.example/auth/pages/web/", "https://id.example/u/login/password", "https://shop.example/password", "https://practice.example/", "https://shop.example/prihlaseni-a-registrace", "https://shop.example/registrace/prihlaseni"])
+    assert.equal(start(url), url, url);
+  // The front page is the one reused then; the saved page keeps its site and is never opened.
+  const p = platformOf({ platform: "other", url: "https://app.firma.example/password/change/5f0c2a8e" });
+  assert.ok(onLoginPage(p, "https://app.firma.example/") && !onLoginPage(p, "https://app.firma.example/password/change/5f0c2a8e"));
+  assert.deepEqual([p.hosts, p.site], [["app.firma.example"], "firma.example"]);
+});
+
 test("a learned sign-in reuses the owner's tab only on its saved page, and a hung browser is cut off", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "tandesk-signin-"));
   const config = loadConfig({ DATA_DIR: dataDir, ADMIN_PASSWORD: PASSWORD, PUBLIC_URL: "https://tandesk.test" });

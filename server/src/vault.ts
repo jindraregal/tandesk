@@ -34,7 +34,32 @@ export function platformOf(entry: { platform: string; url: string | null }): Pla
   const known = PLATFORMS[entry.platform];
   if (known) return known;
   const u = new URL(entry.url ?? "");
-  return { name: u.hostname, loginUrl: u.href, hosts: [u.hostname], site: siteOf(u.hostname), signedIn: { formGone: true } };
+  return { name: u.hostname, loginUrl: startPage(u), hosts: [u.hostname], site: siteOf(u.hostname), signedIn: { formGone: true } };
+}
+
+/** Words in a page's path that make it a page for resetting a password, whatever else it says. */
+const RESET = /forgot|reset|recover|zapomen|obnov/;
+const PASSWORD = /password|passwort|kennwort|hesl|pwd/;
+const SETS_IT = /change|new|set|update|expire|zm[eě]n|nov[eé]|neu|[aä]e?nder/;
+/** Words for registering or confirming something, unless the path's last part signs in ("login-or-register"). */
+const ERRAND = /regist|sign[-_]?up|activat|aktivac|verif|confirm|potvr|invit|pozv[aá]n/;
+const SIGN_IN = /log-?[io]n|sign-?in|p[rř]ihl[aá]s|anmeld/;
+
+/**
+ * Where a sign-in to another site starts: the saved page, unless that is a page for setting,
+ * changing or resetting a password, registering or confirming something. Password managers keep
+ * the page a password was last saved on, often a password change (with a one-time token in its
+ * path), and such a page asks for a new password. The sign-in starts on that host's front page then.
+ */
+export function startPage(u: URL): string {
+  let path = u.pathname;
+  try {
+    path = decodeURIComponent(path);
+  } catch {}
+  path = path.toLowerCase();
+  const last = path.replace(/\/+$/, "").split("/").pop() ?? "";
+  const errand = RESET.test(path) || (PASSWORD.test(path) && SETS_IT.test(path)) || (ERRAND.test(path) && !SIGN_IN.test(last));
+  return errand ? `${u.origin}/` : u.href;
 }
 
 /** The registrable domain of a host ("login.example.co.uk" is on "example.co.uk"); an IP or a bare name stays as it is. */
