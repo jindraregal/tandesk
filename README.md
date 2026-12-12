@@ -96,6 +96,10 @@ live noVNC view with **Take over / Hand back to Claude**, files in `~/Shared` (u
 proxy switch. Add it to your phone's home screen and turn on notifications: access requests and
 handoffs arrive as push notifications.
 
+<p align="center">
+  <img src="docs/images/app-phone.png" width="820" alt="The app on a phone: Claude asks for a sign-in and for access; signing in to the desktop's browser with a saved sign-in, the text box and phone keys below the live view; the Sign-ins page">
+</p>
+
 **Sign-ins.** Save passwords on the Sign-ins page (the key on the home screen). They are encrypted in your browser
 for your devices' keys, and the server keeps only ciphertext. When Claude asks you to sign in, tap
 **Sign in** next to the account (Google, Instagram, Lidl, any other site) in the handoff: Tandesk types the password
@@ -108,6 +112,10 @@ stay in reach; the rest is under **More**. For a site without built-in steps, Ta
 the first time (with
 Claude if `ANTHROPIC_API_KEY` is set, which never sees a password or anything typed) and replays them
 after. Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#sign-in-vault).
+
+<p align="center">
+  <img src="docs/images/app-desktop.png" width="820" alt="The app in a computer's browser: the live desktop on the left; the sign-ins for the open site, the text box and keys on the right">
+</p>
 
 ## Run it
 
