@@ -1,10 +1,12 @@
 // Tandesk PWA: desktops, approvals, takeover. No framework; hash routes:
 //   #/            desktops + pending approvals/handoffs
 //   #/vm/<name>   live view, take over, files, activity
+//   #/vault       saved sign-ins, devices that can open them, import
 //   #/settings    notifications, how to connect Claude
 import { mountViewer } from "/viewer.js";
 import { mountControls, toggleFull } from "/controls.js";
-import { mountFill, mountSignIn, renderVault } from "/vault.js";
+import { mountSignIns, renderVault } from "/vault.js";
+import { icon } from "/icons.js";
 
 const app = document.getElementById("app");
 let state = null;
@@ -142,17 +144,20 @@ function approvalCard(a) {
       <div class="small muted">${esc(a.requester)} · ${ago(a.created_at)}</div>
       <div style="margin:4px 0 10px">${what}${a.kind !== "delete" ? `: ${esc(a.reason)}` : ""}</div>
       <div class="row">
-        <button class="primary" data-approve="${esc(a.id)}">${a.kind === "delete" ? "Delete" : "Allow"}</button>
-        <button data-deny="${esc(a.id)}">Deny</button>
+        <button class="primary sm" data-approve="${esc(a.id)}">${a.kind === "delete" ? "Delete" : "Allow"}</button>
+        <button class="sm" data-deny="${esc(a.id)}">Deny</button>
       </div>
     </div>`;
 }
 
 function handoffCard(h) {
   return `
-    <a class="card alert" style="display:block;text-decoration:none" href="#/vm/${esc(h.vm)}?handoff=${esc(h.id)}">
-      <div class="small muted">${esc(h.requester)} · ${ago(h.created_at)} · ${esc(vmLabel(h.vm))}</div>
-      <div style="margin-top:4px"><b>Needs you:</b> ${esc(h.reason)}</div>
+    <a class="card alert linkrow" href="#/vm/${esc(h.vm)}?handoff=${esc(h.id)}">
+      <span class="grow">
+        <span class="small muted">${esc(h.requester)} · ${ago(h.created_at)} · ${esc(vmLabel(h.vm))}</span>
+        <div style="margin-top:2px">${esc(h.reason)}</div>
+      </span>
+      ${icon.chevron}
     </a>`;
 }
 
@@ -165,16 +170,17 @@ async function renderHome() {
   app.innerHTML = `
     <header class="bar">
       <h1><img src="/icon.svg" alt="">Tandesk</h1>
-      <button id="new">+ New</button>
-      <a class="btn" href="#/settings" aria-label="Settings">⚙︎</a>
+      <a class="btn icon" href="#/vault" aria-label="Sign-ins" title="Sign-ins">${icon.key}</a>
+      <a class="btn icon" href="#/settings" aria-label="Settings" title="Settings">${icon.settings}</a>
+      <button id="new" class="primary">${icon.plus}New</button>
     </header>
-    ${push === "off" ? `<div class="card row"><div class="grow">Get a notification when Claude needs an approval or your hands.</div><button class="primary" id="push-on">Enable notifications</button></div>` : ""}
+    ${push === "off" ? `<div class="card row"><div class="grow">Get a notification when Claude needs an approval or your hands.</div><button class="primary sm" id="push-on">Turn on</button></div>` : ""}
     ${image.state === "building" ? `<div class="card small muted">Preparing the desktop image (first boot takes a few minutes)… ${esc(image.detail ?? "")}</div>` : ""}
     ${image.state === "error" ? `<div class="card small" style="color:var(--danger)">Desktop image failed: ${esc(image.detail)}</div>` : ""}
-    ${!state.mcp.everUsed ? `<div class="card alert row"><div class="grow"><b>Connect Claude to get started.</b><div class="small muted">Create a key for Claude Code, claude.ai or Claude Desktop and paste one line.</div></div><a class="btn primary" href="#/connect">Connect Claude</a></div>` : ""}
+    ${!state.mcp.everUsed ? `<div class="card row"><div class="grow"><b>Connect Claude to get started.</b><div class="small muted">Create a key for Claude Code, claude.ai or Claude Desktop and paste one line.</div></div><a class="btn primary" href="#/connect">Connect Claude</a></div>` : ""}
     ${handoffs.length ? `<h2>Needs you</h2>${handoffs.map(handoffCard).join("")}` : ""}
     ${approvals.length ? `<h2>Approvals</h2>${approvals.map(approvalCard).join("")}` : ""}
-    <h2 class="row"><span class="grow">Desktops</span><span class="small muted" style="text-transform:none;letter-spacing:0;font-weight:400">${budgetLine(state.budget)}</span></h2>
+    <h2 class="row"><span class="grow">Desktops</span><span class="small muted" style="font-weight:400">${budgetLine(state.budget)}</span></h2>
     ${vms.length ? `<div class="vms">${vms.map(vmCard).join("")}</div>` : `<div class="card empty">No desktops yet. Ask Claude to create one, or press + New.</div>`}
     <dialog id="new-dlg">
       <form class="stack" id="new-form">
@@ -275,7 +281,7 @@ async function renderVm(name, params) {
   state = await api("/state");
   const vm = state.vms.find((v) => v.name === name);
   if (!vm) {
-    app.innerHTML = `<header class="bar"><a class="back" href="#/">‹</a><h1>${esc(name)}</h1></header><div class="card empty">This desktop doesn't exist (any more).</div>`;
+    app.innerHTML = `<header class="bar"><a class="back" href="#/" aria-label="Back">${icon.back}</a><h1>${esc(name)}</h1></header><div class="card empty">This desktop doesn't exist (any more).</div>`;
     return;
   }
   const handoffId = params.get("handoff");
@@ -285,23 +291,26 @@ async function renderVm(name, params) {
   app.className = "wide";
   app.innerHTML = `
     <header class="bar">
-      <a class="back" href="#/" aria-label="Back">‹</a>
+      <a class="back" href="#/" aria-label="Back">${icon.back}</a>
       <h1 class="ellipsis"><span class="dot ${esc(vm.state)}"></span>${esc(vm.title ?? vm.name)}</h1>
     </header>
-    ${handoff ? `<div class="card alert stack"><div><b>Claude asks:</b> ${esc(handoff.reason)}</div>
-      <div id="signin" class="stack"></div>
-      <input id="note" placeholder="Optional note for Claude">
-      <button class="primary" id="done">Done — hand back to Claude</button></div>` : `<div class="card stack" id="signin-card" hidden></div>`}
+    ${handoff ? `<div class="card alert stack">
+      <div><div class="small muted">${esc(handoff.requester ?? "Claude")} asks for a hand</div><div>${esc(handoff.reason)}</div></div>
+      <input id="note" placeholder="Note for Claude (optional), sent with Done" aria-label="Note for Claude">
+    </div>` : ""}
     <div class="stage" id="stage">
       <div class="viewer" id="viewer"></div>
-      <div class="toolbar">
+      <div class="stagebar">
+        <span class="grow small muted who" id="who"></span>
+        <button id="full" class="icon" aria-label="Full screen" title="Full screen">${icon.expand}</button>
         <button id="drive" class="primary"></button>
-        <button id="full">Full screen</button>
       </div>
-      <section id="fill" class="controls fill" hidden></section>
-      <section id="controls" hidden></section>
+      <div class="dock" id="dock" hidden>
+        <section id="controls"></section>
+        <section id="signins" class="card vpanel" hidden></section>
+      </div>
     </div>
-    <div class="tabs"><button data-tab="activity" class="on">Activity</button><button data-tab="files">Files</button><button data-tab="manage">Manage</button></div>
+    <div class="tabs seg" role="group" aria-label="Sections"><button data-tab="activity" class="on">Activity</button><button data-tab="files">Files</button><button data-tab="manage">Manage</button></div>
     <section id="tab"></section>`;
 
   let human = vm.controller === "human" || !!handoff;
@@ -311,56 +320,43 @@ async function renderVm(name, params) {
     power: (a) => api(`/vms/${name}/${a}`, { method: "POST" }),
   });
   const drive = app.querySelector("#drive");
-  const controls = app.querySelector("#controls");
-  mountControls(controls, name, { viewer, toast, enabled: () => human });
+  const dock = app.querySelector("#dock");
+  mountControls(app.querySelector("#controls"), name, { viewer, toast, enabled: () => human });
   const paintDrive = () => {
-    drive.textContent = human ? "Hand back to Claude" : "Take over";
-    drive.classList.toggle("primary", !human);
-    controls.hidden = !human;
+    drive.textContent = handoff ? "Done" : human ? "Hand back to Claude" : "Take over";
+    drive.title = handoff ? "Hand the desktop back to Claude" : "";
+    drive.classList.toggle("primary", !!handoff || !human);
+    app.querySelector("#who").textContent = human ? "You're driving" : "View only";
+    dock.hidden = !human;
   };
-  // Driving without a handoff: the vault's sign-ins for the site open in the desktop, as in one.
-  const signinCard = app.querySelector("#signin-card");
-  const paintSignIn = async () => {
-    if (!signinCard) return;
-    signinCard.hidden = true;
-    signinCard.replaceChildren();
+  // Whenever the owner drives: the saved sign-ins for the site open in the desktop, and every other one by search.
+  const signins = app.querySelector("#signins");
+  const paintSignIns = () => {
+    signins.hidden = true;
+    signins.replaceChildren();
     if (!human) return;
     // A fresh element each time: a panel from an earlier takeover stops once it is detached.
     const el = Object.assign(document.createElement("div"), { className: "stack" });
-    signinCard.append(el);
-    await mountSignIn(el, { vm: name }, { toast });
-    // A later call (handed back, or taken over again meanwhile) owns the card now.
-    if (el.isConnected) signinCard.hidden = !el.childElementCount;
-  };
-  // Under the live view, whenever the owner drives: fill a saved sign-in into the field they tapped.
-  const fillPanel = app.querySelector("#fill");
-  const paintFill = () => {
-    fillPanel.hidden = true;
-    fillPanel.replaceChildren();
-    if (!human) return;
-    const el = document.createElement("div");
-    fillPanel.append(el);
-    mountFill(el, handoff ? { handoff: handoff.id } : { vm: name }, { toast, panel: fillPanel });
+    el.style.display = "contents";
+    signins.append(el);
+    mountSignIns(el, handoff ? { handoff: handoff.id } : { vm: name }, { toast, panel: signins, onDone: handoff ? () => (location.hash = `#/vm/${name}`) : undefined });
   };
   paintDrive();
-  paintSignIn();
-  paintFill();
+  paintSignIns();
   drive.addEventListener("click", action(async () => {
-    if (human && handoff) return app.querySelector("#done").click();
+    if (handoff) {
+      await api(`/handoffs/${handoff.id}/done`, { method: "POST", body: { note: app.querySelector("#note").value || null } });
+      toast("Handed back to Claude");
+      location.hash = `#/vm/${name}`;
+      return;
+    }
     await api(`/vms/${name}/${human ? "release" : "takeover"}`, { method: "POST" });
     human = !human;
     viewer.setViewOnly(!human);
     paintDrive();
-    paintSignIn();
-    paintFill();
-  }));
-  app.querySelector("#done")?.addEventListener("click", action(async () => {
-    await api(`/handoffs/${handoff.id}/done`, { method: "POST", body: { note: app.querySelector("#note").value || null } });
-    toast("Handed back to Claude");
-    location.hash = `#/vm/${name}`;
+    paintSignIns();
   }));
   app.querySelector("#full").addEventListener("click", () => toggleFull(app.querySelector("#stage")));
-  if (handoff) mountSignIn(app.querySelector("#signin"), { handoff: handoff.id }, { toast, onDone: () => (location.hash = `#/vm/${name}`) });
 
   const tabEl = app.querySelector("#tab");
   const tabs = { activity: () => renderActivity(tabEl, name), files: () => renderFiles(tabEl, name, "~/Shared"), manage: () => renderManage(tabEl, vm) };
@@ -464,7 +460,7 @@ async function renderSettings() {
   const push = await pushStatus();
   app.className = "";
   app.innerHTML = `
-    <header class="bar"><a class="back" href="#/">‹</a><h1>Settings</h1></header>
+    <header class="bar"><a class="back" href="#/" aria-label="Back">${icon.back}</a><h1>Settings</h1></header>
     <h2>Notifications</h2>
     <div class="card row">
       <div class="grow">${{ on: "On for this device.", off: "Off for this device.", denied: "Blocked in browser settings.", unsupported: "Not supported here. On iPhone, add Tandesk to the Home Screen first." }[push]}
@@ -476,8 +472,8 @@ async function renderSettings() {
       <div class="grow">Add Tandesk to Claude Code, claude.ai or Claude Desktop. Creates a key for that app and shows the exact setup.</div>
       <a class="btn primary" href="#/connect">Connect Claude</a>
     </div>
-    <h2>Sign-in vault</h2>
-    <section id="vault"><div class="card muted small">Loading…</div></section>
+    <h2>Sign-ins</h2>
+    <a class="card linkrow" href="#/vault">${icon.key}<span class="grow">Saved sign-ins<div class="small muted">Passwords Tandesk can type for you, and the devices that can open them</div></span>${icon.chevron}</a>
     <h2>Egress routes</h2>
     <section id="egress"><div class="card muted small">Loading…</div></section>
     <h2>API keys</h2>
@@ -486,11 +482,20 @@ async function renderSettings() {
     <div class="card"><button id="logout">Sign out</button></div>`;
   renderKeys(app.querySelector("#keys"));
   renderEgress(app.querySelector("#egress"));
-  renderVault(app.querySelector("#vault"), { toast, confirmButton, action }).catch((err) => toast(err.message));
   app.querySelector("#on")?.addEventListener("click", action(async () => (await enablePush(), renderSettings())));
   app.querySelector("#off")?.addEventListener("click", action(async () => (await disablePush(), renderSettings())));
   app.querySelector("#test")?.addEventListener("click", action(async () => (await api("/push/test", { method: "POST" }), toast("Sent"))));
   app.querySelector("#logout").addEventListener("click", action(async () => (await api("/logout", { method: "POST" }), renderLogin())));
+}
+
+// ---- sign-ins ---------------------------------------------------------------
+
+async function renderSignins() {
+  app.className = "";
+  app.innerHTML = `
+    <header class="bar"><a class="back" href="#/" aria-label="Back">${icon.back}</a><h1>Sign-ins</h1></header>
+    <section id="vault"><div class="card muted small">Loading…</div></section>`;
+  await renderVault(app.querySelector("#vault"), { toast, confirmButton, action });
 }
 
 // ---- egress routes ----------------------------------------------------------
@@ -668,7 +673,7 @@ async function renderConnect() {
   const base = state.mcp.url.replace(/\/mcp$/, "");
   app.className = "";
   app.innerHTML = `
-    <header class="bar"><a class="back" href="#/settings" aria-label="Back">‹</a><h1>Connect Claude</h1></header>
+    <header class="bar"><a class="back" href="#/settings" aria-label="Back">${icon.back}</a><h1>Connect Claude</h1></header>
     <h2>1 · Which app?</h2>
     <div class="choices">${Object.entries(CLIENTS).map(([k, c], i) => `
       <label class="card choice"><input type="radio" name="kind" value="${k}" ${i === 0 ? "checked" : ""}><span><b>${c.label}</b><span class="small muted">${c.hint}</span></span></label>`).join("")}
@@ -743,6 +748,7 @@ async function route() {
     let m;
     if ((m = path.match(/^\/vm\/([a-z0-9-]+)$/))) await renderVm(m[1], params);
     else if (path === "/settings") await renderSettings();
+    else if (path === "/vault") await renderSignins();
     else if (path === "/connect") await renderConnect();
     else await renderHome();
   } catch (err) {

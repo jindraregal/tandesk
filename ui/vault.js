@@ -1,8 +1,9 @@
-// The sign-in vault in the app: this device's keys (IndexedDB, non-extractable), the Settings
-// section (the sign-ins with search, editing and tidying up, and importing a password export), and
-// the "Sign in …" and "Fill …" buttons while the owner drives a desktop. Usernames and passwords exist in
-// plaintext only on this device: to seal them, to show usernames, and for the moment of handing one
-// to the server to type.
+// The sign-in vault in the app: this device's keys (IndexedDB, non-extractable), the Sign-ins page
+// (the sign-ins with search, editing and tidying up, devices, and importing a password export), and
+// the sign-in panel while the owner drives a desktop. Usernames and passwords exist in plaintext
+// only on this device: to seal them, to show usernames, and for the moment of handing one to the
+// server to type.
+import { icon } from "/icons.js";
 import { fingerprint, makeDeviceKeys, open, seal, signApproval } from "/vault-crypto.js";
 import { duplicates, makePrint, newId, planImport, readExport, saveImport } from "/vault-import.js";
 
@@ -120,10 +121,10 @@ async function readAll(entries, me, onProgress) {
   return true;
 }
 
-// ---- Settings → Sign-in vault ------------------------------------------------
+// ---- the Sign-ins page --------------------------------------------------------
 
-/** What the list of sign-ins shows; kept while the section is drawn again after a change. */
-const look = { q: "", filter: "all", limit: 100, picked: new Set() };
+/** What the list of sign-ins shows; kept while the page is drawn again after a change. */
+const look = { q: "", filter: "all", limit: 100, picked: new Set(), select: false, open: new Set() };
 /** The name of an imported file, until the owner says it's deleted. */
 const NOTICE = "tandesk-vault-imported";
 const LEFT_OUT = {
@@ -134,13 +135,20 @@ const LEFT_OUT = {
   empty: ["sign-in without a password", "sign-ins without a password"],
   long: ["password too long to encrypt", "passwords too long to encrypt"],
 };
-const FILTERS = [["all", "All"], ["dupes", "Possible duplicates"], ["off", "Turned off"], ["closed", "Can't open here"]];
+const FILTERS = [["all", "All"], ["dupes", "Duplicates"], ["off", "Off"], ["closed", "Can't open here"]];
 const BADGE = { keep: "suggested to keep", copy: "same password", differs: "different password" };
-const LINE = `style="border-top:1px solid var(--line);padding-top:8px"`;
+
+/** A rounded letter for a sign-in, coloured by its name so the same account looks the same everywhere. */
+export function avatar(label) {
+  const s = String(label ?? "").trim();
+  let h = 0;
+  for (const ch of s.toLowerCase()) h = (h * 31 + ch.codePointAt(0)) % 360;
+  return `<span class="avatar" style="--h:${h}" aria-hidden="true">${esc((s.match(/[\p{L}\p{N}]/u)?.[0] ?? "?").toUpperCase())}</span>`;
+}
 
 export async function renderVault(el, ctx, redraw = false) {
   const { toast, confirmButton, action } = ctx;
-  if (!redraw) Object.assign(look, { q: "", filter: "all", limit: 100, picked: new Set() });
+  if (!redraw) Object.assign(look, { q: "", filter: "all", limit: 100, picked: new Set(), select: false, open: new Set() });
   const [v, me0] = await Promise.all([call("/vault"), localDevice()]);
   let me = me0;
   const mine = me && v.devices.find((d) => d.id === me.id);
@@ -150,6 +158,8 @@ export async function renderVault(el, ctx, redraw = false) {
   }
   const approvedMe = mine?.status === "approved";
   const approved = v.devices.filter((d) => d.status === "approved");
+  const waiting = approvedMe ? v.devices.filter((d) => d.status === "pending").length : 0;
+  if (waiting) look.open.add("devices");
   const platformName = (p) => v.platforms.find((x) => x.id === p)?.name ?? "Other site";
   const byId = new Map(v.entries.map((e) => [e.id, e]));
   for (const id of look.picked) if (!byId.has(id)) look.picked.delete(id);
@@ -160,65 +170,85 @@ export async function renderVault(el, ctx, redraw = false) {
   };
   const hist = v.history.slice(0, 15);
   const imported = localStorage.getItem(NOTICE);
+  const fold = (id, title, body, extra = "") => `<details class="card fold" data-fold="${id}"${look.open.has(id) ? " open" : ""}><summary>${title}${extra}</summary><div class="fold-body stack">${body}</div></details>`;
   el.innerHTML = `
     ${imported ? `<div class="card alert stack" id="vault-notice">
       <b>Now delete the exported file</b>
       <div class="small">“${esc(imported)}” holds your passwords in plain text. Delete it from this device and empty the trash (on iPhone: Files → Recently Deleted). Tandesk keeps only the encrypted copies.</div>
-      <div class="row"><button id="vault-notice-done">Done, it's deleted</button></div>
+      <div class="row"><button class="primary sm" id="vault-notice-done">Done, it's deleted</button></div>
     </div>` : ""}
-    <div class="card stack">
-      <div class="small muted">Usernames and passwords are encrypted on your device for the keys of your approved devices; Tandesk keeps only ciphertext it can't open, plus each sign-in's name and page address. When you drive a desktop (Claude asked for a hand, or you took it over), tap <b>Sign in …</b> for the account you want: this device opens the password, Tandesk types it into the desktop's browser and forgets it. Claude's screen and browser tools stay off meanwhile. 2FA and captchas stay yours, in the live view.</div>
-      <div class="row" ${LINE}>
-        <div class="grow">${mine ? `This device: <b>${esc(mine.name)}</b> ${approvedMe ? "" : `<span class="badge">waiting for approval</span>`}<div class="small muted mono" data-fp="${esc(mine.id)}"></div>` : "This device has no vault key yet."}</div>
-        ${mine ? "" : `<button class="primary" id="vault-setup">Set up this device</button>`}
+    ${!mine ? `<div class="card stack">
+      <b>Set up this device</b>
+      <div class="small muted">Your passwords are encrypted for the devices you approve, so only they can open them. Set this one up to sign in from it${v.devices.length ? ", then approve it on a device that already has access" : ""}.</div>
+      <div class="row"><button class="primary" id="vault-setup">Set up this device</button></div>
+    </div>` : approvedMe ? "" : `<div class="card alert stack">
+      <b>Waiting for approval</b>
+      <div class="small">Open Sign-ins on a device that already has access and approve <b>${esc(mine.name)}</b> under Devices. Check that it shows this code: <span class="mono" data-fp="${esc(mine.id)}"></span></div>
+    </div>`}
+    <div class="vbar">
+      ${v.entries.length ? `<input id="vault-q" type="search" placeholder="Search ${plural(v.entries.length, "sign-in")}" aria-label="Search sign-ins" autocomplete="off" spellcheck="false" value="${esc(look.q)}">` : `<span class="grow"></span>`}
+      ${approvedMe ? `<button class="primary" id="vault-new">${icon.plus}Add</button>` : ""}
+    </div>
+    <div class="card" id="vault-add" hidden></div>
+    ${v.entries.length ? `<div class="vtools">
+        <div class="fchips" id="vault-filter" role="group" aria-label="Show"></div>
+        <button class="link" id="vault-select">${look.select ? "Done" : "Select"}</button>
       </div>
-      ${mine && !approvedMe ? `<div class="small" style="color:var(--warn)">Open Settings on a device that already has vault access and approve this one there. Check that it shows the same code as above.</div>` : ""}
-      <div class="stack" ${LINE}>
-        <b class="small">Devices</b>
-        ${v.devices.map((d) => `<div class="row">
-          <span class="grow ellipsis">${esc(d.name)}${d.id === me?.id ? " (this one)" : ""} ${d.status === "pending" ? `<span class="badge">pending</span>` : ""}
+      <div class="row vbulk" id="vault-bulk"${look.select ? "" : " hidden"}>
+        <button class="sm" id="vault-pick-all"></button>
+        <button class="sm" id="vault-pick-copies" hidden></button>
+        <button class="sm" id="vault-pick-none" hidden>Clear</button>
+        <span class="grow"></span>
+        <button class="sm danger" id="vault-del" hidden></button>
+      </div>
+      <div class="small muted" id="vault-status"></div>
+      <div class="card list-card" id="vault-rows"></div>
+      <button id="vault-more" hidden></button>` : `<div class="card empty">No passwords saved yet.${approvedMe ? " Add one, or import them from Chrome below." : ""}</div>`}
+    <h2>More</h2>
+    ${fold(
+      "devices",
+      "Devices",
+      v.devices.map((d) => `<div class="row" style="flex-wrap:nowrap">
+          <span class="grow">${esc(d.name)}${d.id === me?.id ? " (this one)" : ""} ${d.status === "pending" ? `<span class="badge">waiting for approval</span>` : ""}
             <div class="small muted"><span class="mono" data-fp="${esc(d.id)}"></span> · added ${ago(d.created_at)}${d.last_used_at ? ` · used ${ago(d.last_used_at)}` : ""}</div></span>
-          ${d.status === "pending" && approvedMe ? `<button class="primary" data-approve-dev="${esc(d.id)}">Approve</button>` : ""}
-          <button data-del-dev="${esc(d.id)}">Remove</button>
-        </div>`).join("") || `<div class="muted small">No devices yet.</div>`}
-      </div>
-      <div class="stack" ${LINE}>
-        <div class="row"><b class="small grow">Sign-ins${v.entries.length ? ` (${v.entries.length})` : ""}</b>${approvedMe ? `<button id="vault-new">Add</button>` : ""}</div>
-        <div id="vault-add" hidden></div>
-        ${v.entries.length ? `<div class="row">
-          <input id="vault-q" style="flex:1 1 12em;min-width:0" type="search" placeholder="Search by name, site${approvedMe ? " or username" : ""}" autocomplete="off" spellcheck="false" value="${esc(look.q)}">
-          <select id="vault-filter" style="width:auto;flex:none" aria-label="Show"></select>
-        </div>
-        <div class="row small">
-          <button id="vault-pick-all"></button>
-          <button id="vault-pick-copies" hidden></button>
-          <button id="vault-pick-none" hidden>Clear selection</button>
-          <button id="vault-del" hidden></button>
-        </div>
-        <div class="small muted" id="vault-status"></div>
-        <div id="vault-rows"></div>
-        <button id="vault-more" hidden></button>` : `<div class="muted small">No passwords saved yet.</div>`}
-      </div>
-      ${approvedMe ? `<div class="stack" ${LINE}>
-        <b class="small">Import passwords</b>
-        <div class="small muted">Export them from Chrome (Password Manager → Settings → Export passwords) and pick the file here; other CSV files with url, username and password columns work too. The file is read and encrypted on this device: Tandesk gets the encrypted sign-ins and their page addresses, nothing else from it.</div>
+          ${d.status === "pending" && approvedMe ? `<button class="primary sm" data-approve-dev="${esc(d.id)}">Approve</button>` : ""}
+          <button class="sm" data-del-dev="${esc(d.id)}">Remove</button>
+        </div>`).join("") || `<div class="muted small">No devices yet.</div>`,
+      `<span class="muted" style="font-weight:400">${v.devices.length}</span>${waiting ? ` <span class="badge human">${waiting} to approve</span>` : ""}`,
+    )}
+    ${approvedMe ? fold(
+      "import",
+      "Import passwords",
+      `<div class="small muted">Export them from Chrome (Password Manager → Settings → Export passwords) and pick the file here; other CSV files with url, username and password columns work too. The file is read and encrypted on this device: Tandesk gets the encrypted sign-ins and their page addresses, nothing else from it.</div>
         <input id="vault-file" type="file" accept=".csv,text/csv">
-        <div class="stack" id="vault-plan"></div>
-      </div>` : ""}
-      ${hist.length ? `<div class="stack" ${LINE}><b class="small">Recent sign-ins</b>
-        <ul class="list">${hist.map((h) => `<li><span class="small muted" style="flex:none;width:72px">${ago(h.started_at)}</span><span class="grow"><b>${esc(h.label)}</b> on ${esc(h.vm)} · ${esc(h.status.replace("_", " "))}<div class="small muted">${esc(h.step)}</div></span></li>`).join("")}</ul></div>` : ""}
-      ${v.recipes?.length ? `<div class="stack" ${LINE}><b class="small">Learned sign-in steps</b>
-        <div class="small muted">For sites without built-in steps, Tandesk works out which fields and buttons to use and keeps them here, never what was typed. If a site's sign-in keeps failing, forget its steps.</div>
-        ${v.recipes.map((r) => `<div class="row">
+        <div class="stack" id="vault-plan"></div>`,
+    ) : ""}
+    ${hist.length ? fold(
+      "history",
+      "Recent sign-ins",
+      `<ul class="list">${hist.map((h) => `<li><span class="small muted" style="flex:none;width:72px">${ago(h.started_at)}</span><span class="grow"><b>${esc(h.label)}</b> on ${esc(h.vm)} · ${esc(h.status.replace("_", " "))}<div class="small muted">${esc(h.step)}</div></span></li>`).join("")}</ul>`,
+    ) : ""}
+    ${v.recipes?.length ? fold(
+      "recipes",
+      "Learned sign-in steps",
+      `<div class="small muted">For sites without built-in steps, Tandesk works out which fields and buttons to use and keeps them here, never what was typed. If a site's sign-in keeps failing, forget its steps.</div>
+        ${v.recipes.map((r) => `<div class="row" style="flex-wrap:nowrap">
           <span class="grow ellipsis"><b>${esc(r.domain)}</b><div class="small muted">${Number(r.steps)} steps, ${r.source === "claude" ? "worked out by Claude" : "found by rules"} · used ${Number(r.runs)}×${r.fails ? ` · relearned ${Number(r.fails)}×` : ""}${r.last_ok_at ? ` · last signed in ${ago(r.last_ok_at)}` : ""}</div></span>
-          <button data-forget="${esc(r.domain)}">Forget</button>
-        </div>`).join("")}
-      </div>` : ""}
-    </div>`;
+          <button class="sm" data-forget="${esc(r.domain)}">Forget</button>
+        </div>`).join("")}`,
+    ) : ""}
+    ${fold(
+      "how",
+      "How it works",
+      `<div class="small muted">Usernames and passwords are encrypted on your device for the keys of your approved devices; Tandesk keeps only ciphertext it can't open, plus each sign-in's name and page address. When you drive a desktop (Claude asked for a hand, or you took it over), its sign-ins show next to the screen: <b>Sign in</b> has Tandesk open the site and sign in, and the fill buttons type the username, the password, or both and Enter into the field you tapped. This device opens the password, Tandesk types it into the desktop's browser and forgets it. Claude's screen and browser tools stay off meanwhile. 2FA and captchas stay yours, in the live view.</div>`,
+    )}`;
 
   for (const f of el.querySelectorAll("[data-fp]")) {
     const d = v.devices.find((x) => x.id === f.dataset.fp);
     if (d) fingerprint(d).then((fp) => (f.textContent = fp));
+  }
+  for (const d of el.querySelectorAll("details[data-fold]")) {
+    d.addEventListener("toggle", () => (d.open ? look.open.add(d.dataset.fold) : look.open.delete(d.dataset.fold)));
   }
   el.querySelector("#vault-notice-done")?.addEventListener("click", () => {
     localStorage.removeItem(NOTICE);
@@ -251,7 +281,7 @@ export async function renderVault(el, ctx, redraw = false) {
       (n, t) => (b.textContent = `Approving… ${n} of ${t}`),
     );
     b.textContent = "Approve";
-    if (bad) throw new Error(`This device can't open ${plural(bad, "sign-in")}, so it can't pass them on. Approve from a device that can, or delete them (Show: Can't open here).`);
+    if (bad) throw new Error(`This device can't open ${plural(bad, "sign-in")}, so it can't pass them on. Approve from a device that can, or delete them (Can't open here).`);
     await call(`/vault/devices/${enc(d.id)}/approve`, { method: "POST", body: { by: me.id, signature: await signApproval(me.ecdsa, d), sealed } });
     toast(`${d.name} approved`);
     await again();
@@ -277,14 +307,31 @@ export async function renderVault(el, ctx, redraw = false) {
   };
   let list = [];
   let copies = [];
+  let role = new Map();
   /** The row being edited; the list is drawn again once it's closed. */
   let editing = null;
   const groupOf = (e) => `${e.site}\n${nameOf(e).trim().toLowerCase()}`;
+  const siteOf = (e) => e.site || platformName(e.platform);
+
+  function rowHtml(e, head) {
+    const r = readOf(e);
+    const badges = [role.has(e.id) ? BADGE[role.get(e.id)] : "", r?.fail ? "can't open here" : ""].filter(Boolean);
+    return `${head}<div class="vrow" data-row="${esc(e.id)}">
+      ${look.select ? `<input type="checkbox" data-pick="${esc(e.id)}"${look.picked.has(e.id) ? " checked" : ""} aria-label="Select ${esc(e.label)}">` : ""}
+      ${avatar(e.label)}
+      <button type="button" class="vrow-main" data-edit="${esc(e.id)}">
+        <span class="vrow-title"><b>${esc(e.label)}</b><span class="badge" data-off${e.enabled ? " hidden" : ""}>Off</span></span>
+        <span class="small muted ellipsis">${[r?.username, siteOf(e)].filter(Boolean).map(esc).join(" · ")}</span>
+        ${badges.length ? `<span class="row" style="gap:4px">${badges.map((b) => `<span class="badge">${b}</span>`).join("")}</span>` : ""}
+      </button>
+      ${look.select ? "" : icon.chevron}
+    </div>`;
+  }
 
   function paint() {
     if (!rows || editing) return;
     const groups = approvedMe ? duplicates(v.entries.map((e) => ({ ...e, ...readOf(e) }))) : [];
-    const role = new Map();
+    role = new Map();
     for (const g of groups) {
       role.set(g.keep.id, "keep");
       for (const o of g.others) role.set(o.id, o.print === g.keep.print ? "copy" : "differs");
@@ -292,9 +339,9 @@ export async function renderVault(el, ctx, redraw = false) {
     copies = groups.flatMap((g) => g.copies.map((c) => c.id));
     const count = { all: v.entries.length, dupes: role.size, off: v.entries.filter((e) => !e.enabled).length, closed: v.entries.filter((e) => readOf(e)?.fail).length };
     if (!count[look.filter]) look.filter = "all";
-    el.querySelector("#vault-filter").innerHTML = FILTERS.filter(([k]) => k === "all" || count[k])
-      .map(([k, t]) => `<option value="${k}"${k === look.filter ? " selected" : ""}>${t} (${count[k]})</option>`)
-      .join("");
+    const chips = FILTERS.filter(([k]) => k === "all" || count[k]);
+    el.querySelector("#vault-filter").innerHTML =
+      chips.length > 1 ? chips.map(([k, t]) => `<button type="button" data-filter="${k}" class="${k === look.filter ? "on" : ""}" aria-pressed="${k === look.filter}">${t} ${count[k]}</button>`).join("") : `<span class="small muted">${plural(count.all, "sign-in")}</span>`;
     const keep = { all: () => true, dupes: (e) => role.has(e.id), off: (e) => !e.enabled, closed: (e) => !!readOf(e)?.fail }[look.filter];
     const words = look.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const hay = (e) => `${e.label} ${e.url ?? ""} ${e.site ?? ""} ${platformName(e.platform)} ${nameOf(e)}`.toLowerCase();
@@ -309,18 +356,10 @@ export async function renderVault(el, ctx, redraw = false) {
       shown
         .map((e, i) => {
           const r = readOf(e);
-          const head = look.filter === "dupes" && (i === 0 || groupOf(shown[i - 1]) !== groupOf(e)) ? `<div class="small muted" style="margin-top:10px">${esc(e.site)}${r?.username ? ` · ${esc(r.username)}` : ""}</div>` : "";
-          return `${head}<div class="row" data-row="${esc(e.id)}" style="flex-wrap:nowrap;padding:4px 0">
-            <input type="checkbox" data-pick="${esc(e.id)}"${look.picked.has(e.id) ? " checked" : ""} aria-label="Select">
-            <div class="grow">
-              <div style="display:flex;flex-wrap:wrap;column-gap:6px"><b class="ellipsis" style="max-width:100%">${esc(e.label)}</b>${r?.username ? ` <span class="muted ellipsis" style="max-width:100%">${esc(r.username)}</span>` : ""}</div>
-              <div class="small muted ellipsis">${role.has(e.id) ? `<span class="badge">${BADGE[role.get(e.id)]}</span> ` : ""}${r?.fail ? `<span class="badge">can't open here</span> ` : ""}${esc(e.url ?? platformName(e.platform))}</div>
-            </div>
-            <label class="small"><input type="checkbox" data-on="${esc(e.id)}"${e.enabled ? " checked" : ""}> On</label>
-            ${approvedMe ? `<button data-edit="${esc(e.id)}">Edit</button>` : ""}
-          </div>`;
+          const head = look.filter === "dupes" && (i === 0 || groupOf(shown[i - 1]) !== groupOf(e)) ? `<div class="small muted vgroup">${esc(e.site)}${r?.username ? ` · ${esc(r.username)}` : ""}</div>` : "";
+          return rowHtml(e, head);
         })
-        .join("") || `<div class="muted small">Nothing matches.</div>`;
+        .join("") || `<div class="empty">Nothing matches.</div>`;
     const more = el.querySelector("#vault-more");
     more.hidden = list.length <= shown.length;
     more.textContent = `Show more (${list.length - shown.length} left)`;
@@ -334,11 +373,11 @@ export async function renderVault(el, ctx, redraw = false) {
     all.textContent = list.length === v.entries.length ? `Select all ${list.length}` : `Select these ${list.length}`;
     const c = el.querySelector("#vault-pick-copies");
     c.hidden = !copies.length || copies.every((id) => look.picked.has(id));
-    c.textContent = `Select duplicates with the same password (${copies.length})`;
+    c.textContent = `Duplicates with the same password (${copies.length})`;
     el.querySelector("#vault-pick-none").hidden = !look.picked.size;
     const del = el.querySelector("#vault-del");
     del.hidden = !look.picked.size;
-    del.textContent = del.dataset.label = `Delete ${look.picked.size} selected`;
+    del.textContent = del.dataset.label = `Delete ${look.picked.size}`;
   }
 
   if (rows) {
@@ -346,9 +385,20 @@ export async function renderVault(el, ctx, redraw = false) {
     let typing;
     q.addEventListener("input", () => {
       clearTimeout(typing);
-      typing = setTimeout(() => ((look.q = q.value), (look.limit = 100), paint()), 150);
+      typing = setTimeout(() => ((look.q = q.value), (look.limit = 100), closeEdit(), paint()), 150);
     });
-    el.querySelector("#vault-filter").addEventListener("change", (ev) => ((look.filter = ev.target.value), (look.limit = 100), paint()));
+    el.querySelector("#vault-filter").addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-filter]");
+      if (b) (look.filter = b.dataset.filter), (look.limit = 100), closeEdit(), paint();
+    });
+    el.querySelector("#vault-select").addEventListener("click", (ev) => {
+      look.select = !look.select;
+      if (!look.select) look.picked.clear();
+      ev.currentTarget.textContent = look.select ? "Done" : "Select";
+      el.querySelector("#vault-bulk").hidden = !look.select;
+      closeEdit();
+      paint();
+    });
     el.querySelector("#vault-more").addEventListener("click", () => ((look.limit += 100), paint()));
     el.querySelector("#vault-pick-all").addEventListener("click", () => (list.forEach((e) => look.picked.add(e.id)), paint()));
     el.querySelector("#vault-pick-copies").addEventListener("click", () => (copies.forEach((id) => look.picked.add(id)), paint()));
@@ -360,54 +410,68 @@ export async function renderVault(el, ctx, redraw = false) {
       toast(`Deleted ${plural(ids.length, "sign-in")}`);
       await again();
     });
-    rows.addEventListener("change", async (ev) => {
+    rows.addEventListener("change", (ev) => {
       const t = ev.target;
-      if (t.dataset.pick) {
-        if (t.checked) look.picked.add(t.dataset.pick);
-        else look.picked.delete(t.dataset.pick);
-        return bulk();
-      }
-      const e = byId.get(t.dataset.on);
-      if (!e) return;
-      try {
-        await call(`/vault/entries/${enc(e.id)}/enabled`, { method: "POST", body: { on: t.checked } });
-        e.enabled = t.checked ? 1 : 0;
-        toast(t.checked ? "Sign-in on" : "Sign-in off");
-      } catch (err) {
-        t.checked = !t.checked;
-        toast(err.message);
-      }
+      if (!t.dataset.pick) return;
+      if (t.checked) look.picked.add(t.dataset.pick);
+      else look.picked.delete(t.dataset.pick);
+      bulk();
     });
     rows.addEventListener("click", (ev) => {
       const b = ev.target.closest("[data-edit]");
-      if (b) edit(byId.get(b.dataset.edit), b.closest("[data-row]"), b).catch((err) => toast(err.message));
+      if (!b) return;
+      if (look.select) {
+        const box = b.closest("[data-row]").querySelector("[data-pick]");
+        box.checked = !box.checked;
+        box.dispatchEvent(new Event("change", { bubbles: true }));
+        return;
+      }
+      const row = b.closest("[data-row]");
+      if (editing?.row === row) return void (closeEdit(), paint());
+      edit(byId.get(b.dataset.edit), row, b).catch((err) => toast(err.message));
     });
   }
 
   // ---- adding and editing one ---------------------------------------------------
 
-  const formHtml = (e, username = "") => `<form class="stack" autocomplete="off" style="padding:8px 0">
-    <b class="small">${e ? `Edit ${esc(e.label)}` : "Add a sign-in"}</b>
-    <select name="platform"${e ? " disabled" : ""}>${v.platforms.map((p) => `<option value="${esc(p.id)}"${e?.platform === p.id ? " selected" : ""}>${esc(p.name)}</option>`).join("")}<option value="other"${e?.platform === "other" ? " selected" : ""}>Other site…</option></select>
-    <input name="url" type="url" placeholder="Sign-in page, https://…" spellcheck="false" value="${esc(e?.url ?? "")}">
-    <input name="label" placeholder="Name (optional), e.g. Google · work" maxlength="60" value="${esc(e?.label ?? "")}">
-    <input name="username" placeholder="E-mail or username" autocomplete="off" spellcheck="false" autocapitalize="off" value="${esc(username)}">
-    <input name="password" type="password" placeholder="${e ? "New password, or leave empty to keep it" : "Password"}" autocomplete="new-password"${e ? "" : " required"}>
-    <div class="small muted">Encrypted here for: ${approved.map((d) => esc(d.name)).join(", ")}.</div>
-    <div class="row"><button class="primary">Save</button><button type="button" data-cancel>Cancel</button>${e ? `<span class="grow"></span><button type="button" data-delete>Delete</button>` : ""}</div>
+  const fields = (e, username = "") => `
+    <select name="platform"${e ? " disabled" : ""} aria-label="Site">${v.platforms.map((p) => `<option value="${esc(p.id)}"${e?.platform === p.id ? " selected" : ""}>${esc(p.name)}</option>`).join("")}<option value="other"${e?.platform === "other" ? " selected" : ""}>Other site…</option></select>
+    <input name="url" type="url" placeholder="Sign-in page, https://…" aria-label="Sign-in page" spellcheck="false" value="${esc(e?.url ?? "")}">
+    <input name="label" placeholder="Name (optional), e.g. Google · work" aria-label="Name" maxlength="60" value="${esc(e?.label ?? "")}">
+    <input name="username" placeholder="E-mail or username" aria-label="E-mail or username" autocomplete="off" spellcheck="false" autocapitalize="off" value="${esc(username)}">
+    <input name="password" type="password" placeholder="${e ? "New password, or leave empty to keep it" : "Password"}" aria-label="Password" autocomplete="new-password"${e ? "" : " required"}>
+    <div class="small muted">Encrypted here for: ${approved.map((d) => esc(d.name)).join(", ")}.</div>`;
+  const formHtml = (e, username = "") => `<form class="vform stack" autocomplete="off">
+    ${e ? `<label class="switch row"><span class="grow">Use this sign-in<div class="small muted">Off hides it when you drive a desktop.</div></span><input type="checkbox" data-on${e.enabled ? " checked" : ""}></label>` : `<b>New sign-in</b>`}
+    ${approvedMe ? (e ? "<hr>" : "") + fields(e, username) : ""}
+    <div class="row">${approvedMe ? `<button class="primary">Save</button>` : ""}<button type="button" data-cancel>${approvedMe ? "Cancel" : "Close"}</button>${e ? `<span class="grow"></span><button type="button" class="danger" data-delete>Delete</button>` : ""}</div>
   </form>`;
 
   function bindForm(form, old, close) {
     const f = form.elements;
-    const showUrl = () => {
-      const other = f.platform.value === "other";
-      f.url.hidden = !other;
-      f.url.required = other;
-    };
-    f.platform.addEventListener("change", showUrl);
-    showUrl();
+    if (f.platform) {
+      const showUrl = () => {
+        const other = f.platform.value === "other";
+        f.url.hidden = !other;
+        f.url.required = other;
+      };
+      f.platform.addEventListener("change", showUrl);
+      showUrl();
+    }
     form.querySelector("[data-cancel]").addEventListener("click", close);
     if (old) {
+      const on = form.querySelector("[data-on]");
+      on.addEventListener("change", async () => {
+        try {
+          await call(`/vault/entries/${enc(old.id)}/enabled`, { method: "POST", body: { on: on.checked } });
+          old.enabled = on.checked ? 1 : 0;
+          editing?.row.querySelector("[data-off]")?.toggleAttribute("hidden", !!old.enabled);
+          toast(on.checked ? "Sign-in on" : "Sign-in off");
+        } catch (err) {
+          on.checked = !on.checked;
+          toast(err.message);
+        }
+      });
       confirmButton(form.querySelector("[data-delete]"), "Press again to delete", async () => {
         await call(`/vault/entries/${enc(old.id)}`, { method: "DELETE" });
         look.picked.delete(old.id);
@@ -418,6 +482,7 @@ export async function renderVault(el, ctx, redraw = false) {
     }
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
+      if (!approvedMe) return;
       const btn = form.querySelector("button.primary");
       btn.disabled = true;
       try {
@@ -469,7 +534,7 @@ export async function renderVault(el, ctx, redraw = false) {
   function closeEdit() {
     if (!editing) return;
     editing.form?.remove();
-    editing.row.hidden = false;
+    editing.row.classList.remove("editing");
     editing = null;
   }
 
@@ -478,18 +543,18 @@ export async function renderVault(el, ctx, redraw = false) {
     closeEdit();
     button.disabled = true;
     try {
-      if (!readOf(e)) await readAll([e], me);
+      if (approvedMe && !readOf(e)) await readAll([e], me);
     } finally {
       button.disabled = false;
     }
     const r = readOf(e);
-    row.hidden = true;
+    row.classList.add("editing");
     row.insertAdjacentHTML("afterend", formHtml(e, r?.username ?? ""));
     const form = row.nextElementSibling;
     editing = { row, form };
-    if (!r || r.fail) Object.assign(form.elements.password, { required: true, placeholder: "Password (this device can't open the saved one)" });
+    if (approvedMe && (!r || r.fail)) Object.assign(form.elements.password, { required: true, placeholder: "Password (this device can't open the saved one)" });
     bindForm(form, e, () => (closeEdit(), paint()));
-    form.elements.label.focus();
+    form.elements.label?.focus({ preventScroll: true });
   }
 
   el.querySelector("#vault-new")?.addEventListener("click", () => {
@@ -590,105 +655,117 @@ export async function renderVault(el, ctx, redraw = false) {
   }
 }
 
-// ---- while the owner drives: "Sign in …" -----------------------------------------
+// ---- while the owner drives: the sign-in panel ---------------------------------------
 
 /** The one panel following each sign-in attempt: a panel mounted again (the page re-rendered) takes over. */
 const followers = new Map();
+const COULD_NOT_OPEN = "This device could not open that password (it was saved for other devices or changed). Save it again under Sign-ins.";
 
 /**
- * Sign-in buttons while the owner drives a desktop, in a handoff (`{ handoff: id }`) or after taking
- * it over in the app (`{ vm: name }`): the saved sign-ins for the site open in the desktop's
- * browser, one button per account. The owner can also pick from all the others, folded away. While
- * nothing runs it follows the desktop, so opening a site's sign-in page there brings up its buttons.
- * `onDone` runs when a sign-in succeeded (a handoff the server then ended). Renders nothing when
- * the vault has no sign-ins.
+ * The sign-in panel while the owner drives a desktop, in a handoff (`{ handoff: id }`) or after taking
+ * it over in the app (`{ vm: name }`). The sign-ins saved for the site open in the desktop's browser
+ * come first, any other is found by searching the vault. Each one can sign in by itself (Tandesk
+ * opens its page, types and submits), or fill the field the owner tapped in the live view: its
+ * username, its password, or all of it and Enter. This device opens the box and posts only what is
+ * used; the server types it (signin.ts, fill.ts). While nothing runs it follows the desktop, so
+ * opening a site's sign-in page there brings up its sign-ins. `onDone` runs when a sign-in succeeded
+ * (a handoff the server then ended); `panel` is hidden once the handoff is over. Renders nothing
+ * when the vault has no sign-ins.
  */
-export async function mountSignIn(el, target, { toast, onDone, settingsLink = true }) {
-  const path = target.handoff ? `/handoffs/${enc(target.handoff)}/signin` : `/vms/${enc(target.vm)}/signin`;
+export async function mountSignIns(el, target, { toast, onDone, panel = el, manage = true }) {
+  const base = target.handoff ? `/handoffs/${enc(target.handoff)}` : `/vms/${enc(target.vm)}`;
   let data;
   try {
-    data = await call(path);
+    data = await call(`${base}/signin`);
   } catch {
     return;
   }
-  if (!data.any) return;
+  if (!data.any || !el.isConnected) return;
   const me = await localDevice();
+  if (!el.isConnected) return;
+  const head = `<div class="vpanel-head">${icon.key}<b class="grow ellipsis">Sign-ins <span class="host" data-role="host"></span></b>${manage ? `<a class="small" href="#/vault">Manage</a>` : ""}</div>`;
   if (!me) {
-    el.innerHTML = `<div class="small muted">Sign in from the vault: set up this device${settingsLink ? ` in <a href="#/settings">Settings → Sign-in vault</a>` : " in the Tandesk app (Settings → Sign-in vault)"} first.</div>`;
+    panel.hidden = false;
+    el.innerHTML = `${head}<div class="small muted">To use your saved sign-ins here, set up this device ${manage ? `under <a href="#/vault">Sign-ins</a>` : "in the Tandesk app, under Sign-ins"} first.</div>`;
     return;
   }
   let busy = false;
   let step = "";
   let view = "";
-  /** The owner's other sign-ins, read from the vault when that list is first opened. */
+  /** The owner's sign-ins that are on, read from the vault at the first search. */
   let rest = null;
+  let searches = 0;
+  /** The sign-in showing its fill buttons: the first one for the site until the owner picks another. */
+  let opened = null;
   const viewOf = (d) => JSON.stringify([d.host, d.others, d.entries.map((e) => [e.id, e.label, e.updated_at])]);
+  const part = (role) => el.querySelector(`[data-role="${role}"]`);
   const say = (s) => {
     step = s ?? "";
-    const out = el.querySelector("#sign-step");
+    const out = part("step");
     if (out) out.textContent = step;
   };
-  const lock = (on) => el.querySelectorAll("[data-sign]").forEach((b) => (b.disabled = on));
-  /** A button's text: with more accounts on the site, the username tells them apart. */
-  const text = (e, all) => {
-    const u = nameOf(e);
-    if (all.length < 2 || !u) return `Sign in to ${e.label}`;
-    const twin = all.some((x) => x !== e && nameOf(x).toLowerCase() === u.toLowerCase());
-    return `Sign in as ${u}${twin ? ` (${e.label})` : ""}`;
-  };
-
-  function render() {
-    view = viewOf(data);
-    const wasOpen = el.querySelector("#sign-more")?.open ?? false;
-    const q = el.querySelector("#sign-filter")?.value ?? "";
-    const here = data.entries;
-    const only = here.length === 1 ? nameOf(here[0]) : "";
-    el.innerHTML = `<div class="stack">
-      ${here.length > 1 ? `<div class="small muted">${here.length} accounts for ${esc(data.host)}:</div>` : ""}
-      ${here.length
-        ? `<div class="row">${here.map((e, i) => `<button data-sign="${esc(e.id)}"${i === 0 ? ` class="primary"` : ""}>${esc(text(e, here))}</button>`).join("")}</div>${only ? `<div class="small muted">as ${esc(only)}</div>` : ""}`
-        : `<div class="small muted">${data.host ? `No saved sign-in for ${esc(data.host)}. ` : ""}Open the site's sign-in page in the desktop and your saved sign-ins show up here.</div>`}
-      ${data.others ? `<details id="sign-more"${wasOpen ? " open" : ""}><summary class="small">${here.length ? "Other" : "All"} saved sign-ins (${data.others})</summary>
-        <div class="stack" style="margin-top:8px">
-          <input id="sign-filter" type="search" placeholder="Filter by name or site" autocomplete="off" spellcheck="false" value="${esc(q)}">
-          <div class="row" id="sign-rest"></div>
-          <div class="small muted" id="sign-rest-more"></div>
+  const lock = (on) => el.querySelectorAll("[data-sign],[data-fill]").forEach((b) => (b.disabled = on));
+  const row = (e, first) => `<div class="acct${opened === e.id ? " open" : ""}" data-entry="${esc(e.id)}">
+      <div class="acct-main">
+        ${avatar(e.label)}
+        <button type="button" class="acct-name" data-open aria-expanded="${opened === e.id}"><b>${esc(e.label)}</b><span class="small muted">${esc(nameOf(e) || e.site || "")}</span></button>
+        <button type="button" class="${first ? "primary" : "tinted"} sm" data-sign>Sign in</button>
+      </div>
+      <div class="acct-fill">
+        <span class="small muted">Or fill the field you tapped in the screen:</span>
+        <div class="chips">
+          <button type="button" data-fill="username">Username</button>
+          <button type="button" data-fill="password">Password</button>
+          <button type="button" data-fill="all">All + Enter</button>
         </div>
-      </details>` : ""}
-      <div class="small muted" id="sign-step"></div>
+      </div>
     </div>`;
+
+  el.innerHTML = `${head}
+    <div class="small muted" data-role="note"></div>
+    <div class="accts" data-role="here"></div>
+    <input type="search" data-role="q" placeholder="Search all sign-ins" aria-label="Search all sign-ins" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="accts" data-role="found"></div>
+    <div class="small muted" data-role="step" aria-live="polite"></div>`;
+
+  function paintHere() {
+    view = viewOf(data);
+    const here = data.entries;
+    const found = [...el.querySelectorAll('[data-role="found"] [data-entry]')].map((r) => r.dataset.entry);
+    if (!here.some((e) => e.id === opened) && !found.includes(opened)) opened = here[0]?.id ?? null;
+    part("host").textContent = here.length && data.host ? `· ${data.host}` : "";
+    part("note").textContent = here.length
+      ? ""
+      : `${data.host ? `Nothing saved for ${data.host}. ` : ""}${data.others ? "Search your sign-ins, or open a site's sign-in page in the desktop." : "Open a site's sign-in page in the desktop."}`;
+    part("here").innerHTML = here.map((e, i) => row(e, i === 0)).join("");
+    part("q").hidden = !data.others;
+    panel.hidden = false;
     say(step);
-    el.querySelector("#sign-more")?.addEventListener("toggle", (ev) => ev.target.open && paintRest());
-    let typing;
-    el.querySelector("#sign-filter")?.addEventListener("input", () => (clearTimeout(typing), (typing = setTimeout(paintRest, 200))));
-    if (wasOpen) paintRest();
     lock(busy);
   }
 
-  async function paintRest() {
-    if (!el.querySelector("#sign-rest")) return;
+  async function paintFound() {
+    const seq = ++searches;
+    const words = part("q").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return void (part("found").innerHTML = "");
     if (!rest) {
-      el.querySelector("#sign-rest").innerHTML = `<span class="small muted">Loading…</span>`;
+      part("found").innerHTML = `<span class="small muted">Loading…</span>`;
       try {
         rest = (await call("/vault")).entries.filter((e) => e.enabled);
       } catch (err) {
-        const out = el.querySelector("#sign-rest");
-        if (out) out.textContent = err.message;
+        if (seq === searches) part("found").textContent = err.message;
         return;
       }
     }
     const here = new Set(data.entries.map((e) => e.id));
-    const words = (el.querySelector("#sign-filter")?.value ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
     const list = rest
       .filter((e) => !here.has(e.id) && words.every((w) => `${e.label} ${e.url ?? ""} ${e.site ?? ""} ${nameOf(e)}`.toLowerCase().includes(w)))
       .sort((a, b) => a.label.localeCompare(b.label) || nameOf(a).localeCompare(nameOf(b)));
-    const max = words.length ? 30 : 12;
-    const shown = list.slice(0, max);
+    const shown = list.slice(0, 6);
     const draw = () => {
-      const out = el.querySelector("#sign-rest");
-      if (!out) return;
-      out.innerHTML = shown.map((e) => `<button data-sign="${esc(e.id)}">${esc(e.label)}${nameOf(e) ? ` · ${esc(nameOf(e))}` : ""}</button>`).join("") || `<span class="small muted">Nothing matches.</span>`;
-      el.querySelector("#sign-rest-more").textContent = list.length > max ? `${list.length - max} more: type to narrow them down.` : "";
+      if (seq !== searches || !el.isConnected) return;
+      const more = list.length > shown.length ? `<div class="small muted">${list.length - shown.length} more: type more to narrow them down.</div>` : "";
+      part("found").innerHTML = shown.map((e) => row(e, false)).join("") + more || `<span class="small muted">Nothing matches.</span>`;
       lock(busy);
     };
     draw();
@@ -725,138 +802,21 @@ export async function mountSignIn(el, target, { toast, onDone, settingsLink = tr
     try {
       await work();
     } catch (err) {
-      say(/operation|decrypt/i.test(err.message) ? "This device could not open that password (it was saved for other devices or changed). Save it again in Settings." : err.message);
+      say(/operation|decrypt/i.test(err.message) ? COULD_NOT_OPEN : err.message);
     } finally {
       busy = false;
       lock(false);
     }
   }
 
-  function signIn(entry) {
-    if (busy || !entry) return;
+  const signIn = (entry) =>
     run(async () => {
       say("Opening the password on this device…");
       let secret = await openEntry(entry, me);
-      const attempt = await call(path, { method: "POST", body: { entry: entry.id, username: secret.username, password: secret.password } });
+      const attempt = await call(`${base}/signin`, { method: "POST", body: { entry: entry.id, username: secret.username, password: secret.password } });
       secret = null;
       await follow(attempt, entry.label);
     });
-  }
-
-  el.addEventListener("click", (ev) => {
-    const b = ev.target.closest("[data-sign]");
-    if (b && !b.disabled) signIn(data.entries.find((e) => e.id === b.dataset.sign) ?? rest?.find((e) => e.id === b.dataset.sign));
-  });
-  // Usernames for the buttons: this device opens those boxes and keeps only the names.
-  const names = async () => (await readAll(data.entries, me).catch(() => false)) && el.isConnected && render();
-
-  render();
-  names();
-  // A sign-in already running here (the page was reloaded, say) is followed, not started again.
-  const live = data.attempts?.find((a) => a.status === "running");
-  if (live) run(() => follow(live, live.label));
-
-  const timer = setInterval(async () => {
-    if (!el.isConnected) return clearInterval(timer);
-    if (busy || document.hidden || document.activeElement === el.querySelector("#sign-filter")) return;
-    try {
-      const next = await call(path);
-      if (next.ended) return clearInterval(timer);
-      if (!busy && el.isConnected && viewOf(next) !== view) {
-        data = next;
-        render();
-        names();
-      }
-    } catch {}
-  }, 3000);
-}
-
-/**
- * Filling by hand, in the panel under the live view while the owner drives: for each sign-in saved
- * for the site open in the desktop, and any other the owner finds by searching the vault, buttons
- * that type its username, its password, or both and Enter, into the field the owner tapped there.
- * This device opens the box and posts only what is filled; the server types it (fill.ts). `panel`
- * is shown while there is something to offer. Renders nothing without sign-ins or this device's keys.
- */
-export async function mountFill(el, target, { toast, panel = el }) {
-  const base = target.handoff ? `/handoffs/${enc(target.handoff)}` : `/vms/${enc(target.vm)}`;
-  let data;
-  try {
-    data = await call(`${base}/signin`);
-  } catch {
-    return;
-  }
-  const me = data.any ? await localDevice() : null;
-  if (!me || !el.isConnected) return;
-  let busy = false;
-  let view = "";
-  /** All the owner's sign-ins, read from the vault at the first search. */
-  let rest = null;
-  let searches = 0;
-  const viewOf = (d) => JSON.stringify([d.host, d.others, d.entries.map((e) => [e.id, e.label, e.updated_at])]);
-  const part = (role) => el.querySelector(`[data-role="${role}"]`);
-  const say = (s) => {
-    const out = part("step");
-    if (out) out.textContent = s ?? "";
-  };
-  const lock = (on) => el.querySelectorAll("[data-fill]").forEach((b) => (b.disabled = on));
-  const row = (e, first) => `<div class="fill-row" data-entry="${esc(e.id)}">
-      <div class="ellipsis small"><b>${esc(e.label)}</b>${nameOf(e) ? ` · ${esc(nameOf(e))}` : ""}</div>
-      <div class="fill-keys">
-        <button type="button" data-fill="username">Fill username</button>
-        <button type="button" data-fill="password">Fill password</button>
-        <button type="button" data-fill="all"${first ? ` class="primary"` : ""}>Fill all + Enter</button>
-      </div>
-    </div>`;
-
-  el.innerHTML = `<div class="stack">
-      <div class="small muted" data-role="head"></div>
-      <div class="stack" data-role="here"></div>
-      ${data.others ? `<input type="search" data-role="q" placeholder="Search the vault" aria-label="Search the vault" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <div class="stack" data-role="found"></div>` : ""}
-      <div class="small muted" data-role="step" aria-live="polite"></div>
-    </div>`;
-
-  function paintHere() {
-    view = viewOf(data);
-    const here = data.entries;
-    part("head").textContent = here.length
-      ? "Tap a field in the screen, then fill it from the vault."
-      : `${data.host ? `No saved sign-in for ${data.host}. ` : ""}Search the vault, tap a field in the screen, then fill it.`;
-    part("here").innerHTML = here.map((e, i) => row(e, i === 0)).join("");
-    panel.hidden = !(here.length || data.others);
-    lock(busy);
-  }
-
-  async function paintFound() {
-    const seq = ++searches;
-    const out = part("found");
-    if (!out) return;
-    const words = (part("q")?.value ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return void (out.innerHTML = "");
-    if (!rest) {
-      out.innerHTML = `<span class="small muted">Loading…</span>`;
-      try {
-        rest = (await call("/vault")).entries.filter((e) => e.enabled);
-      } catch (err) {
-        if (seq === searches) out.textContent = err.message;
-        return;
-      }
-    }
-    const here = new Set(data.entries.map((e) => e.id));
-    const list = rest
-      .filter((e) => !here.has(e.id) && words.every((w) => `${e.label} ${e.url ?? ""} ${e.site ?? ""} ${nameOf(e)}`.toLowerCase().includes(w)))
-      .sort((a, b) => a.label.localeCompare(b.label) || nameOf(a).localeCompare(nameOf(b)));
-    const shown = list.slice(0, 6);
-    const draw = () => {
-      if (seq !== searches || !el.isConnected) return;
-      const more = list.length > shown.length ? `<div class="small muted">${list.length - shown.length} more: type more to narrow them down.</div>` : "";
-      part("found").innerHTML = shown.map((e) => row(e, false)).join("") + more || `<span class="small muted">Nothing matches.</span>`;
-      lock(busy);
-    };
-    draw();
-    if (await readAll(shown, me).catch(() => false)) draw();
-  }
 
   const where = (e) => {
     try {
@@ -867,56 +827,64 @@ export async function mountFill(el, target, { toast, panel = el }) {
   };
   const said = (out) => `Filled the ${out.filled.join(" and ")}${out.entered ? " and pressed Enter" : ""}.`;
 
-  async function fill(entry, what) {
-    busy = true;
-    lock(true);
-    say("Opening it on this device…");
-    let secret = null;
-    try {
-      secret = await openEntry(entry, me);
-      // A host outside the sign-in's site gets nothing until the owner says yes to it here.
-      let host;
-      for (;;) {
-        const body = { entry: entry.id, what, confirm: host };
-        if (what !== "password") body.username = secret.username ?? "";
-        if (what !== "username") body.password = secret.password ?? "";
-        const out = await call(`${base}/fill`, { method: "POST", body });
-        body.username = body.password = undefined;
-        if (out.status !== "confirm") {
-          say(said(out));
-          toast(said(out));
-          return;
+  const fill = (entry, what) =>
+    run(async () => {
+      say("Opening it on this device…");
+      let secret = await openEntry(entry, me);
+      try {
+        // A host outside the sign-in's site gets nothing until the owner says yes to it here.
+        let host;
+        for (;;) {
+          const body = { entry: entry.id, what, confirm: host };
+          if (what !== "password") body.username = secret.username ?? "";
+          if (what !== "username") body.password = secret.password ?? "";
+          const out = await call(`${base}/fill`, { method: "POST", body });
+          body.username = body.password = undefined;
+          if (out.status !== "confirm") {
+            say(said(out));
+            toast(said(out));
+            return;
+          }
+          const saved = where(entry);
+          if (host || !confirm(`The field is on ${out.host}, but ${entry.label} is saved for ${saved || "another site"}. Fill it in there anyway? Only if ${out.host} belongs to the same service.`)) {
+            say("Nothing was filled.");
+            return;
+          }
+          host = out.host;
         }
-        const saved = where(entry);
-        if (host || !confirm(`The field is on ${out.host}, but ${entry.label} is saved for ${saved || "another site"}. Fill it in there anyway? Only if ${out.host} belongs to the same service.`)) {
-          say("Nothing was filled.");
-          return;
-        }
-        host = out.host;
+      } finally {
+        secret = null;
       }
-    } catch (err) {
-      say(/operation|decrypt/i.test(err.message) ? "This device could not open that password (it was saved for other devices or changed). Save it again in Settings." : err.message);
-    } finally {
-      secret = null;
-      busy = false;
-      lock(false);
-    }
-  }
+    });
 
   el.addEventListener("click", (ev) => {
-    const b = ev.target.closest("[data-fill]");
-    if (!b || b.disabled || busy) return;
+    const b = ev.target.closest("button");
+    if (!b || !el.contains(b)) return;
     const id = b.closest("[data-entry]")?.dataset.entry;
+    if (b.hasAttribute("data-open")) {
+      opened = opened === id ? null : id;
+      for (const r of el.querySelectorAll("[data-entry]")) {
+        r.classList.toggle("open", r.dataset.entry === opened);
+        r.querySelector("[data-open]").setAttribute("aria-expanded", String(r.dataset.entry === opened));
+      }
+      return;
+    }
     const entry = data.entries.find((e) => e.id === id) ?? rest?.find((e) => e.id === id);
-    if (entry) fill(entry, b.dataset.fill);
+    if (!entry || b.disabled || busy) return;
+    if (b.hasAttribute("data-sign")) signIn(entry);
+    else if (b.dataset.fill) fill(entry, b.dataset.fill);
   });
   let typing;
-  part("q")?.addEventListener("input", () => (clearTimeout(typing), (typing = setTimeout(paintFound, 200))));
+  part("q").addEventListener("input", () => (clearTimeout(typing), (typing = setTimeout(paintFound, 200))));
   // Usernames for the rows: this device opens those boxes and keeps only the names.
   const names = async () => (await readAll(data.entries, me).catch(() => false)) && el.isConnected && paintHere();
 
   paintHere();
   names();
+  // A sign-in already running here (the page was reloaded, say) is followed, not started again.
+  const live = data.attempts?.find((a) => a.status === "running");
+  if (live) run(() => follow(live, live.label));
+
   const timer = setInterval(async () => {
     if (!el.isConnected) return clearInterval(timer);
     if (busy || document.hidden) return;

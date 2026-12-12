@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#111214">
+  <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
   <title>Tandesk handoff</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
@@ -11,11 +12,18 @@
 <body>
   <main class="wide" id="app">
     <header class="bar"><h1><img src="/icon.svg" alt="">Claude needs a hand</h1></header>
-    <div class="card stack" id="ask"><span class="muted">Loading…</span></div>
+    <div class="card alert stack" id="ask"><span class="muted">Loading…</span></div>
     <div class="stage" id="stage">
       <div class="viewer" id="viewer"></div>
-      <div class="toolbar"><button id="full">Full screen</button></div>
-      <section id="controls"></section>
+      <div class="stagebar">
+        <span class="grow small muted">You're driving</span>
+        <button id="full" class="icon" aria-label="Full screen" title="Full screen"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+        <button id="done" class="primary" title="Hand the desktop back to Claude" hidden>Done</button>
+      </div>
+      <div class="dock" id="dock">
+        <section id="controls"></section>
+        <section id="signins" class="card vpanel" hidden></section>
+      </div>
     </div>
   </main>
   <script type="module" src="/handoff.js"></script>

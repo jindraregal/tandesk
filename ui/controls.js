@@ -2,6 +2,7 @@
 // shortcut away on a computer but awkward through a remote screen. Keys, scrolling, clicks
 // and clipboard go through the server (xdotool on the desktop), so they behave exactly like
 // a real keyboard and mouse at the spot you last tapped.
+import { icon } from "/icons.js";
 
 const GROUPS = [
   {
@@ -64,36 +65,63 @@ const GROUPS = [
   },
 ];
 
+// The keys that are one press on a computer but awkward through a remote screen on a phone: always in
+// reach while driving. The rest are under More.
+const QUICK = [
+  ["Esc", "Escape"],
+  ["Tab", "Tab"],
+  ["⌫", "BackSpace"],
+  ["←", "Left"],
+  ["↑", "Up"],
+  ["↓", "Down"],
+  ["→", "Right"],
+  ["Copy", { copy: true }],
+  ["Paste", { paste: true }],
+  ["Select all", "ctrl+a"],
+  ["Undo", "ctrl+z"],
+  ["Right-click", { click: "right" }],
+  ["Back", "alt+Left"],
+];
+
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 /**
- * Mount the control panel into `el`. `viewer` is the object from mountViewer (for zoom/pan).
- * `toast(msg)` shows feedback; `enabled()` says whether the human currently drives.
+ * Mount the control panel into `el`: a text box that types on the desktop, a row of the keys a phone
+ * lacks, and More with every key, the view modes and any key combination. `viewer` is the object from
+ * mountViewer (for zoom/pan). `toast(msg)` shows feedback; `enabled()` says whether the human currently drives.
  */
 export function mountControls(el, vm, { viewer, toast = () => {}, enabled = () => true }) {
   el.classList.add("controls");
   el.innerHTML = `
     <form class="typebar" autocomplete="off">
-      <input name="text" placeholder="Type here, sent to the desktop" enterkeyhint="send" autocapitalize="off" autocorrect="off" spellcheck="false">
-      <button type="submit" title="Type the text">Send</button>
-      <button type="button" data-send-enter title="Type the text and press Enter">Send ⏎</button>
+      <input name="text" placeholder="Type on the desktop" aria-label="Text to type on the desktop" enterkeyhint="send" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <button type="submit" class="icon" title="Type it" aria-label="Type it">${icon.send}</button>
+      <button type="button" class="icon" data-send-enter title="Type it and press Enter (empty: just Enter)" aria-label="Type it and press Enter">${icon.enter}</button>
     </form>
-    <div class="row ctl-view">
-      <span class="small muted">View</span>
-      <button type="button" data-view="fit" class="on">Fit</button>
-      <button type="button" data-view="zoom">Zoom 1:1</button>
-      <button type="button" data-view="pan">Pan mode</button>
-      <input class="combo" placeholder="Other keys, e.g. ctrl+shift+t" aria-label="Key combination">
-      <button type="button" data-combo>Press</button>
+    <div class="keyrow">
+      <div class="keystrip">${QUICK.map(([label], i) => `<button type="button" class="key" data-q="${i}">${esc(label)}</button>`).join("")}</div>
+      <button type="button" class="key" data-more aria-expanded="false">More</button>
     </div>
-    ${GROUPS.map(
-      (g) => `
-      <div class="ctl-group">
-        <span class="small muted">${g.label}</span>
-        <div class="ctl-keys">${g.keys.map(([label, k], i) => `<button type="button" data-g="${g.label}" data-i="${i}">${esc(label)}</button>`).join("")}</div>
-      </div>`,
-    ).join("")}
-    <p class="small muted ctl-help">Tap the screen to click. Two-finger tap right-clicks, and two-finger drag scrolls. The buttons act where you last tapped.</p>`;
+    <div class="more" hidden>
+      <div class="row">
+        <div class="seg" role="group" aria-label="View">
+          <button type="button" data-view="fit" class="on">Fit</button><button type="button" data-view="zoom">1:1</button>
+        </div>
+        <button type="button" class="key" data-view="pan" title="Drag moves the view instead of the mouse">Pan</button>
+      </div>
+      ${GROUPS.map(
+        (g) => `
+        <div class="ctl-group">
+          <span class="small muted">${g.label}</span>
+          <div class="keys-wrap">${g.keys.map(([label], i) => `<button type="button" class="key" data-g="${g.label}" data-i="${i}">${esc(label)}</button>`).join("")}</div>
+        </div>`,
+      ).join("")}
+      <div class="combo-row">
+        <input class="combo" placeholder="Other keys, e.g. ctrl+shift+t" aria-label="Key combination" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <button type="button" data-combo>Press</button>
+      </div>
+      <p class="small muted ctl-help">Tap the screen to click. Two-finger tap right-clicks, and two-finger drag scrolls. The keys act where you last tapped.</p>
+    </div>`;
 
   async function input(body) {
     if (!enabled()) {
@@ -157,10 +185,18 @@ export function mountControls(el, vm, { viewer, toast = () => {}, enabled = () =
     const b = e.target.closest("button");
     if (!b || !el.contains(b)) return;
     try {
-      if (b.dataset.g) {
+      if (b.dataset.q) {
+        b.classList.add("busy");
+        await run(QUICK[Number(b.dataset.q)][1]);
+      } else if (b.dataset.g) {
         const g = GROUPS.find((x) => x.label === b.dataset.g);
         b.classList.add("busy");
         await run(g.keys[Number(b.dataset.i)][1]);
+      } else if (b.hasAttribute("data-more")) {
+        const more = el.querySelector(".more");
+        more.hidden = !more.hidden;
+        b.classList.toggle("on", !more.hidden);
+        b.setAttribute("aria-expanded", String(!more.hidden));
       } else if (b.dataset.view) {
         const mode = b.dataset.view;
         if (mode === "pan") {

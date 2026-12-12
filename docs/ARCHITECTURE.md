@@ -99,8 +99,8 @@ That is acceptable for a personal tool. The safe path is the push.
 Passwords for sites a desktop needs (Google, Instagram, Lidl, or any other https sign-in page) can
 be kept in the app, so a login is one tap instead of typing, in a handoff or a takeover.
 
-- **Device keys.** Each browser that should open passwords sets itself up in Settings → Sign-in
-  vault. It makes two P-256 key pairs with WebCrypto as **non-extractable** (ECDH to open, ECDSA to
+- **Device keys.** Each browser that should open passwords sets itself up on the app's Sign-ins
+  page (`#/vault`). It makes two P-256 key pairs with WebCrypto as **non-extractable** (ECDH to open, ECDSA to
   sign approvals) and stores them in IndexedDB. Only the public halves reach the server
   (`vault_devices`). The first device is trusted at once. Every later one stays *pending* until an
   approved device approves it: that device signs the new device's public keys with its ECDSA key
@@ -112,7 +112,7 @@ be kept in the app, so a login is one tap instead of typing, in a handoff or a t
   and the device id are the additional data, so a box copied onto another entry (one that signs
   in somewhere else) no longer opens. The server stores only these boxes (`vault_sealed`) and
   refuses an entry that is not sealed for exactly the approved devices.
-- **Import.** Settings → Sign-in vault takes a password export (Chrome's CSV, or another with url,
+- **Import.** The Sign-ins page takes a password export (Chrome's CSV, or another with url,
   username and password columns) and reads it in the browser: `ui/vault-import.js` parses it and
   seals each sign-in for every approved device before anything is sent. Per sign-in the server gets
   what a hand-made entry has: the address (scheme, host and path; user info, query and fragment
@@ -128,7 +128,7 @@ be kept in the app, so a login is one tap instead of typing, in a handoff or a t
   delete, and an edit that moves a sign-in to another address (a new entry, the old one deleted),
   use the same batch endpoint.
 - **Signing in.** While the owner drives a desktop, in an open handoff or after taking it over in
-  the app, the app shows **Sign in to …** (with several accounts, **Sign in as …** for each). The
+  the app, the app lists the accounts, each with a **Sign in** button. The
   tap opens the box on the device and posts the plaintext once to `/api/handoffs/<id>/signin`, or
   in a takeover to `/api/vms/<name>/signin` (owner only: a handoff link doesn't reach it).
   `signin.ts` types it into the desktop's Chromium over CDP and keeps it in memory only: never in
@@ -158,13 +158,13 @@ be kept in the app, so a login is one tap instead of typing, in a handoff or a t
   the model sees) tells nothing about the rest of the vault. The owner, signed in to the app, also
   gets how many others there are and can unfold them, listed from the vault.
 - **Filling a field by hand.** For a page the steps don't fit, the panel under the live view lists the
-  same sign-ins (and, for the owner, finds others in the vault) with **Fill username**, **Fill password**
-  and **Fill all + Enter**. The owner taps the field in the live view first; with nothing tapped, the
+  same sign-ins (and, for the owner, finds others in the vault); tapping an account's name shows
+  **Username**, **Password** and **All + Enter**. The owner taps the field in the live view first; with nothing tapped, the
   page's password field is meant. The device opens the box and posts only what is filled, once, to
   `/api/handoffs/<id>/fill` or `/api/vms/<name>/fill` (owner only); `fill.ts` types it over CDP where the
   cursor is, never with the desktop's own keyboard tool (`xdotool`), whose arguments any process on the
   desktop can read. A username goes into the text field with the cursor (or the one before the password
-  field), a password only into a password field, and **Fill all + Enter** presses Enter after whatever it
+  field), a password only into a password field, and **All + Enter** presses Enter after whatever it
   filled (on a first step that asks only for the name, after the name). Only over https, on the sign-in's
   own site as above; on another host nothing is typed until the owner confirms that host on the device,
   for that one fill. As in a sign-in, Claude's screen and browser tools wait meanwhile, the server checks
@@ -175,7 +175,7 @@ be kept in the app, so a login is one tap instead of typing, in a handoff or a t
   `autologin.ts` works the steps out from the page and keeps them per site (`signin_recipes`):
   which fields and buttons, as CSS locators, never a value. Later attempts replay them without
   planning. If a step is missing (the page changed), that is counted and the steps are worked out
-  again. Settings → Sign-in vault lists them; each site's can be forgotten.
+  again. The Sign-ins page lists them; each site's can be forgotten.
   - *The planner* is Claude when `ANTHROPIC_API_KEY` is set (`SIGNIN_MODEL`, at most 6 calls per
     attempt to the Anthropic API), otherwise fixed rules, which also take over when a call fails or
     is declined. It gets a summary of the page: the visible inputs, buttons and links (kind, type,
