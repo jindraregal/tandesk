@@ -18,7 +18,7 @@ if (!res.ok) {
   const h = await res.json();
   ask.innerHTML = `
     <div><div class="small muted">${esc(h.requester)} · desktop <b>${esc(h.vm)}</b></div><div>${esc(h.reason)}</div></div>
-    <input id="note" placeholder="Note for Claude (optional), sent with Done" aria-label="Note for Claude">`;
+    <input id="note" placeholder="Note for Claude (optional)" aria-label="Note for Claude, sent with Done">`;
   const viewer = mountViewer(document.getElementById("viewer"), h.vm, { viewOnly: false });
   const over = () => {
     viewer.destroy();

@@ -296,7 +296,7 @@ async function renderVm(name, params) {
     </header>
     ${handoff ? `<div class="card alert stack">
       <div><div class="small muted">${esc(handoff.requester ?? "Claude")} asks for a hand</div><div>${esc(handoff.reason)}</div></div>
-      <input id="note" placeholder="Note for Claude (optional), sent with Done" aria-label="Note for Claude">
+      <input id="note" placeholder="Note for Claude (optional)" aria-label="Note for Claude, sent with Done">
     </div>` : ""}
     <div class="stage" id="stage">
       <div class="viewer" id="viewer"></div>
