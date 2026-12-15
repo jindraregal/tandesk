@@ -42,7 +42,7 @@ export type HandoffRow = {
   reason: string;
   requester: string;
   token_hash: string;
-  status: "pending" | "active" | "done" | "cancelled" | "expired";
+  status: "pending" | "active" | "done" | "dismissed" | "cancelled" | "expired";
   note: string | null;
   created_at: number;
   expires_at: number;

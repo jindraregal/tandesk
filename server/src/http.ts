@@ -235,15 +235,17 @@ export function createHttp(ctx: Ctx) {
     if (method !== "GET" && req.headers["x-tandesk"] !== "1") throw new HttpError(403, "missing x-tandesk header");
 
     let m: RegExpMatchArray | null;
-    if ((m = path.match(/^\/handoffs\/([\w-]+)\/(done|activate)$/)) && method === "POST") {
-      if (!admin && handoff?.id !== m[1]) throw new HttpError(401, "unauthorized");
+    // Dismiss is the owner's, from the app's list: whoever holds the link can only press Done.
+    if ((m = path.match(/^\/handoffs\/([\w-]+)\/(done|activate|dismiss)$/)) && method === "POST") {
+      if (!admin && (handoff?.id !== m[1] || m[2] === "dismiss")) throw new HttpError(401, "unauthorized");
       if (m[2] === "activate") {
         // Claude asked for a human: the desktop must be up even if it was stopped meanwhile.
         const h = core.activateHandoff(m[1]);
         if (h) await core.ensureRunning(h.vm);
       } else {
         const h = core.getHandoff(m[1]);
-        core.finishHandoff(m[1], (await jsonBody(req)).note ?? null);
+        if (m[2] === "dismiss") core.dismissHandoff(m[1]);
+        else core.finishHandoff(m[1], (await jsonBody(req)).note ?? null);
         if (h) await ctx.browser.clearPasswords(h.vm);
       }
       return send(res, 200, { ok: true });

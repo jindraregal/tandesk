@@ -139,7 +139,7 @@ async function server() {
   const core = createCore(config, db, docker, push);
   const vault = createVault(db);
   const state = { shown: "about:blank" };
-  const browser = { peekUrl: async () => state.shown } as any;
+  const browser = { peekUrl: async () => state.shown, clearPasswords: async () => {} } as any;
   const signin = createSignIn(db, core, browser, vault);
   const http = createHttp({ config, core, docker, desktop: {} as any, browser, push, tokens: createTokens(config, db), vault, signin });
   await new Promise<void>((res) => http.listen(0, "127.0.0.1", res));
@@ -356,4 +356,36 @@ test("filling by hand: only whoever drives the desktop, one sign-in at a time", 
   assert.equal((await fill(`/handoffs/${h.id}/fill`, grant)).status, 401);
   assert.match(await error(fill(`/handoffs/${h.id}/fill`)), /Open the handoff first/);
   assert.match(await error(fill("/vms/desk1/fill")), /Take over the desktop first/);
+});
+
+test("the owner dismisses a request: Claude's wait ends with dismissed, the desktop goes back to Claude, the link is over", async () => {
+  const s = await server();
+  s.db.run("INSERT INTO vms (name, size, controller, created_by, created_at, last_active_at) VALUES ('desk1', 'small', 'agent', 'test', 0, 0)");
+  const h = await s.core.requestHuman({ sessionId: "s", label: "claude" }, "desk1", "Sign in to the portal");
+  const redeemed = await fetch(s.base + new URL(h.link).pathname, { redirect: "manual" });
+  const grant = redeemed.headers.get("set-cookie")!.split(";")[0];
+  assert.equal(s.core.getVm("desk1")!.controller, "human");
+  const t0 = Date.now();
+  const waiting = s.core.waitHandoff(h.id, 30);
+
+  // Only the owner dismisses; whoever holds the link can only press Done.
+  assert.equal((await s.raw(`/handoffs/${h.id}/dismiss`, { method: "POST", who: grant })).status, 401);
+  assert.equal((await s.raw(`/handoffs/${h.id}/dismiss`, { method: "POST", who: "" })).status, 401);
+  assert.equal((await s.raw(`/handoffs/${h.id}/dismiss`, { method: "POST" })).status, 200);
+
+  const row = await waiting;
+  assert.equal(row.status, "dismissed");
+  assert.ok(Date.now() - t0 < 5000);
+  assert.equal(s.core.getVm("desk1")!.controller, "agent");
+  assert.deepEqual((await s.call("/state")).handoffs, []);
+  assert.equal((await s.raw(`/handoffs/${h.id}/signin`, { who: grant })).status, 401);
+  assert.match((await s.raw(`/handoffs/${h.id}/dismiss`, { method: "POST" })).body.error, /already finished/);
+  assert.match((await s.raw(`/handoffs/${h.id}/done`, { method: "POST", body: {} })).body.error, /already finished/);
+
+  // A request nobody opened yet leaves the desktop with whoever has it: here the owner, who took it over.
+  s.core.setController("desk1", "human", "you");
+  const h2 = await s.core.requestHuman({ sessionId: "s", label: "claude" }, "desk1", "Solve the captcha");
+  await s.call(`/handoffs/${h2.id}/dismiss`, { method: "POST" });
+  assert.equal(s.core.getHandoff(h2.id)!.status, "dismissed");
+  assert.equal(s.core.getVm("desk1")!.controller, "human");
 });

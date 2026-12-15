@@ -152,13 +152,16 @@ function approvalCard(a) {
 
 function handoffCard(h) {
   return `
-    <a class="card alert linkrow" href="#/vm/${esc(h.vm)}?handoff=${esc(h.id)}">
-      <span class="grow">
-        <span class="small muted">${esc(h.requester)} · ${ago(h.created_at)} · ${esc(vmLabel(h.vm))}</span>
-        <div style="margin-top:2px">${esc(h.reason)}</div>
-      </span>
-      ${icon.chevron}
-    </a>`;
+    <div class="card alert handoff">
+      <a class="linkrow" href="#/vm/${esc(h.vm)}?handoff=${esc(h.id)}">
+        <span class="grow">
+          <span class="small muted">${esc(h.requester)} · ${ago(h.created_at)} · ${esc(vmLabel(h.vm))}</span>
+          <div style="margin-top:2px">${esc(h.reason)}</div>
+        </span>
+        ${icon.chevron}
+      </a>
+      <button class="sm" data-dismiss="${esc(h.id)}" title="Close it without doing it; Claude stops waiting">Dismiss</button>
+    </div>`;
 }
 
 async function renderHome() {
@@ -195,6 +198,7 @@ async function renderHome() {
 
   app.querySelector("#push-on")?.addEventListener("click", action(async () => (await enablePush(), renderHome())));
   app.querySelectorAll("[data-approve]").forEach((b) => b.addEventListener("click", action(async () => (await api(`/approvals/${b.dataset.approve}/approve`, { method: "POST" }), renderHome()))));
+  app.querySelectorAll("[data-dismiss]").forEach((b) => b.addEventListener("click", action(async () => (await api(`/handoffs/${b.dataset.dismiss}/dismiss`, { method: "POST" }), renderHome()))));
   app.querySelectorAll("[data-deny]").forEach((b) => b.addEventListener("click", action(async () => (await api(`/approvals/${b.dataset.deny}/deny`, { method: "POST" }), renderHome()))));
   const dlg = app.querySelector("#new-dlg");
   const form = app.querySelector("#new-form");

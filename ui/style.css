@@ -125,6 +125,8 @@ input[type="file"] { padding: 8px; font-size: 14px; }
 
 .linkrow { display: flex; align-items: center; gap: 12px; text-decoration: none; color: inherit; }
 .linkrow:hover .ico.chev { opacity: 1; }
+.card.handoff { display: flex; align-items: center; gap: 10px; }
+.card.handoff .linkrow { flex: 1; min-width: 0; }
 
 /* ---- home ---- */
 .vms { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }

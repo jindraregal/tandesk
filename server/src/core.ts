@@ -703,12 +703,25 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
     changed("handoffs");
   }
 
+  /**
+   * The owner closed a request without doing it (stale, or not needed): Claude's wait ends with
+   * "dismissed". A desktop the handoff had handed to the owner goes back to Claude, as with Done.
+   */
+  function dismissHandoff(id: string, actor = "you") {
+    const row = getHandoff(id);
+    if (!row || !["pending", "active"].includes(row.status)) throw new UserError("Handoff not found or already finished.");
+    db.run("UPDATE handoffs SET status = 'dismissed', done_at = ? WHERE id = ?", now(), id);
+    if (row.status === "active") setController(row.vm, "agent", actor);
+    log(row.vm, actor, "handoff dismissed", row.reason);
+    changed("handoffs");
+  }
+
   async function waitHandoff(id: string, waitSeconds: number) {
     const deadline = now() + Math.min(Math.max(waitSeconds, 0), 50) * 1000;
     for (;;) {
       const row = getHandoff(id);
       if (!row) throw new UserError(`Unknown handoff "${id}".`);
-      if (["done", "cancelled", "expired"].includes(row.status) || now() >= deadline) return row;
+      if (["done", "dismissed", "cancelled", "expired"].includes(row.status) || now() >= deadline) return row;
       await onceChanged(deadline - now());
     }
   }
@@ -815,7 +828,7 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
   return {
     changes, getVm, displayName, renameVm, log, track, setAutoSleep, autoSleepOf, budget, createVm, listVms, power, deleteVm, applyProxy, ensureRunning, recordPackages, recordHomes, onBeforeStop, onWake, hold, activity, egressNames, listEgress, saveEgress, deleteEgress,
     listKeys, revokeKey, requestRoot, setRoot, hasSessionAccess, authorize, authorizeNoStart, assertAgentControl, activateHandoff, requestAccess, requestDelete, waitApproval, decideApproval, pendingApprovals,
-    setController, holdScreen, requestHuman, redeemHandoff, getHandoff, finishHandoff, waitHandoff, activeHandoffs,
+    setController, holdScreen, requestHuman, redeemHandoff, getHandoff, finishHandoff, dismissHandoff, waitHandoff, activeHandoffs,
     viewerOpened, viewerClosed, events, sweep,
   };
 }

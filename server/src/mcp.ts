@@ -559,7 +559,7 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
 
   tool(
     "wait_for_human",
-    "Wait (up to wait_seconds) for the user to finish a handoff. Returns status (pending/active/done/expired) and any note they left. Call again while it's still pending or active.",
+    "Wait (up to wait_seconds) for the user to finish a handoff. Returns status (pending/active/done/dismissed/expired) and any note they left. Call again while it's still pending or active.",
     { handoff_id: z.string(), wait_seconds: z.number().min(0).max(50).optional() },
     async ({ handoff_id, wait_seconds }) => {
       const h = await core.waitHandoff(handoff_id, wait_seconds ?? 45);
@@ -571,6 +571,7 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
           h.status === "done" ? "The desktop is yours again. Take a screenshot/snapshot to see what changed."
           : h.status === "active" ? "The user is on it. Call wait_for_human again."
           : h.status === "pending" ? "The user hasn't opened the link yet. Call wait_for_human again, or remind them."
+          : h.status === "dismissed" ? "The user dismissed this request without doing it. Don't wait for it; ask again with request_human only if it's still needed."
           : "This handoff is over. Ask again with request_human if still needed.",
       });
     },
