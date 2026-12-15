@@ -661,6 +661,44 @@ export async function renderVault(el, ctx, redraw = false) {
 const followers = new Map();
 const COULD_NOT_OPEN = "This device could not open that password (it was saved for other devices or changed). Save it again under Sign-ins.";
 
+/** Lower case without accents, so "zajimavosti" finds "Zajímavosti". */
+const fold = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+/**
+ * The sign-ins matching any of the words, in name, domain or username (an e-mail mostly), best first:
+ * those matching more of the words, then more of the fields, then those where a word starts a name,
+ * a domain part or the username. "google jindra" puts Google accounts with jindra in the e-mail on top.
+ */
+export function rankSignIns(entries, query, username = nameOf) {
+  const words = [...new Set(fold(query).split(/\s+/).filter(Boolean))];
+  if (!words.length) return [];
+  const host = (u) => {
+    try {
+      return new URL(u).hostname;
+    } catch {
+      return "";
+    }
+  };
+  return entries
+    .map((e) => {
+      const fields = [fold(e.label), fold(`${e.site ?? ""} ${host(e.url)}`), fold(username(e))];
+      let hit = 0, hits = 0, starts = 0;
+      for (const w of words) {
+        const at = fields.map((f) => f.indexOf(w));
+        if (at.some((i) => i >= 0)) hit++;
+        for (let k = 0; k < fields.length; k++) {
+          if (at[k] < 0) continue;
+          hits++;
+          if (at[k] === 0 || /[\s.@_+-]/.test(fields[k][at[k] - 1])) starts++;
+        }
+      }
+      return { e, hit, hits, starts };
+    })
+    .filter((r) => r.hit)
+    .sort((a, b) => b.hit - a.hit || b.hits - a.hits || b.starts - a.starts || a.e.label.localeCompare(b.e.label) || username(a.e).localeCompare(username(b.e)))
+    .map((r) => r.e);
+}
+
 /**
  * The sign-in panel while the owner drives a desktop, in a handoff (`{ handoff: id }`) or after taking
  * it over in the app (`{ vm: name }`). The sign-ins saved for the site open in the desktop's browser
@@ -696,6 +734,8 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
   let view = "";
   /** The owner's sign-ins that are on, read from the vault at the first search. */
   let rest = null;
+  /** The running sign-in this panel follows, which Cancel stops. */
+  let following = null;
   let searches = 0;
   /** The sign-in showing its fill buttons: the first one for the site until the owner picks another. */
   let opened = null;
@@ -735,7 +775,7 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
 
   // The step sits under the heading: below a long list of sign-ins a phone wouldn't show it.
   el.innerHTML = `${head}
-    <div class="small vstep" data-role="step" aria-live="polite"></div>
+    <div class="row vstep-row"><div class="small vstep grow" data-role="step" aria-live="polite"></div><button type="button" class="sm" data-role="stop" hidden>Cancel</button></div>
     <div class="small muted" data-role="note"></div>
     <div class="accts" data-role="here"></div>
     <input type="search" data-role="q" placeholder="Search all sign-ins" aria-label="Search all sign-ins" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -759,8 +799,8 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
 
   async function paintFound() {
     const seq = ++searches;
-    const words = part("q").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return void (part("found").innerHTML = "");
+    const query = part("q").value;
+    if (!query.trim()) return void (part("found").innerHTML = "");
     if (!rest) {
       part("found").innerHTML = `<span class="small muted">Loading…</span>`;
       try {
@@ -771,18 +811,18 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
       }
     }
     const here = new Set(data.entries.map((e) => e.id));
-    const list = rest
-      .filter((e) => !here.has(e.id) && words.every((w) => `${e.label} ${e.url ?? ""} ${e.site ?? ""} ${nameOf(e)}`.toLowerCase().includes(w)))
-      .sort((a, b) => a.label.localeCompare(b.label) || nameOf(a).localeCompare(nameOf(b)));
-    const shown = list.slice(0, 6);
     const draw = () => {
-      if (seq !== searches || !el.isConnected) return;
-      const more = list.length > shown.length ? `<div class="small muted">${list.length - shown.length} more: type more to narrow them down.</div>` : "";
+      if (seq !== searches || !el.isConnected) return [];
+      const list = rankSignIns(rest.filter((e) => !here.has(e.id)), query);
+      const shown = list.slice(0, 6);
+      const more = list.length > shown.length ? `<div class="small muted">${list.length - shown.length} more match less of it: add a word to bring the one you want up.</div>` : "";
       part("found").innerHTML = shown.map((e) => row(e, false)).join("") + more || `<span class="small muted">Nothing matches.</span>`;
       lock(busy);
+      return shown;
     };
-    draw();
-    if (await readAll(shown, me).catch(() => false)) draw();
+    // The usernames (e-mails mostly) are searched too: this device opens every box once, keeping only the names.
+    if (await readAll(draw(), me).catch(() => false)) draw();
+    if (await readAll(rest, me).catch(() => false)) draw();
   }
 
   async function follow(a, label) {
@@ -793,6 +833,7 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
     try {
       while (mine()) {
         say(a.step);
+        stopFor(a.status === "running" ? id : null);
         if (a.status !== "running") {
           // "submitted": the details went in but the site shows no sign of it; its step says what to check.
           if (a.status === "signed_in") {
@@ -806,6 +847,28 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
       }
     } finally {
       if (followers.get(id) === token) followers.delete(id);
+      if (following === id) stopFor(null);
+    }
+  }
+
+  /** Shows Cancel while the sign-in `id` runs; null hides it. */
+  function stopFor(id) {
+    const b = part("stop");
+    if (following !== id && b) b.disabled = false;
+    following = id;
+    if (b) b.hidden = !id;
+  }
+
+  async function stopRunning() {
+    const b = part("stop");
+    if (!following || b.disabled) return;
+    b.disabled = true;
+    say("Stopping the sign-in…");
+    try {
+      await call(`/signins/${enc(following)}/cancel`, { method: "POST" });
+    } catch (err) {
+      b.disabled = false;
+      say(err.message);
     }
   }
 
@@ -875,6 +938,7 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
   el.addEventListener("click", (ev) => {
     const b = ev.target.closest("button");
     if (!b || !el.contains(b)) return;
+    if (b.dataset.role === "stop") return void stopRunning();
     const id = b.closest("[data-entry]")?.dataset.entry;
     if (b.hasAttribute("data-open")) {
       opened = opened === id ? null : id;

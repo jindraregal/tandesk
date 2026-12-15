@@ -335,6 +335,63 @@ test("a learned sign-in reuses the owner's tab only on its saved page, and a hun
   assert.deepEqual(did, ["reload", "load", "disconnect"]);
 });
 
+test("the owner, or whoever holds the handoff, stops a running sign-in: nothing more is typed and the desktop is free", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "tandesk-signin-"));
+  const config = loadConfig({ DATA_DIR: dataDir, ADMIN_PASSWORD: PASSWORD, PUBLIC_URL: "https://tandesk.test" });
+  const db = openDb(config.dataDir);
+  const docker = { image: { state: "ready" }, states: async () => new Map(), hostResources: async () => ({ cpus: 4, memoryBytes: 8 * 1024 ** 3 }) } as any;
+  const push = createPush(config, db);
+  const core = createCore(config, db, docker, push);
+  const vault = createVault(db);
+  const did: string[] = [];
+  const browser = {
+    visiblePage: async () => ({ url: () => "", reload: async () => {}, waitForLoadState: async () => {} }),
+    newTab: async () => ({ goto: async () => {}, waitForLoadState: async () => {} }),
+    peekUrl: async () => "https://bank.example/prihlaseni",
+    clearPasswords: async () => void did.push("clear passwords"),
+    disconnect: async () => void did.push("disconnect"),
+  } as any;
+  // The page never answers, as while a site waits for 2FA: only a stop ends the attempt early.
+  const hang = () => new Promise<never>(() => {});
+  const tab = { url: () => "https://bank.example/prihlaseni", closed: () => false, summary: hang, state: hang, info: hang, fill: hang, click: hang, enter: hang };
+  const signin = createSignIn(db, core, browser, vault, undefined, { makeLearnTab: () => tab });
+  const server = createHttp({ config, core, docker, desktop: {} as any, browser, push, tokens: createTokens(config, db), vault, signin });
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res));
+  closers.push(() => (server.close(), server.closeAllConnections(), db.raw.close()));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const login = await fetch(`${base}/api/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: PASSWORD }) });
+  const owner = login.headers.get("set-cookie")!.split(";")[0];
+  const stop = async (id: string, who: string) => {
+    const res = await fetch(`${base}/api/signins/${id}/cancel`, { method: "POST", headers: { cookie: who, "x-tandesk": "1" } });
+    return { status: res.status, body: await res.json() };
+  };
+  db.run("INSERT INTO vault_entries (id, platform, label, url, enabled, created_at, updated_at) VALUES ('ent_bank00001', 'other', 'Bank', 'https://bank.example/prihlaseni', 1, 0, 0)");
+  db.run("INSERT INTO vms (name, size, controller, created_by, created_at, last_active_at) VALUES ('desk1', 'small', 'agent', 'test', 0, 0)");
+  const h = await core.requestHuman({ sessionId: "s", label: "claude" }, "desk1", "Sign in to the bank");
+  const redeemed = await fetch(base + new URL(h.link).pathname, { redirect: "manual" });
+  const holder = redeemed.headers.get("set-cookie")!.split(";")[0];
+
+  const a = signin.start({ handoff: h.id }, "ent_bank00001", "alice.novak", SECRET);
+  assert.equal(signin.running("desk1"), true);
+  assert.equal((await stop(a.id, "")).status, 401);
+  const out = await stop(a.id, holder);
+  assert.equal(out.status, 200);
+  assert.deepEqual([out.body.status, out.body.step], ["cancelled", "You stopped the sign-in. Finish in the live view, or try again."]);
+  assert.deepEqual(did, ["disconnect", "clear passwords"]);
+  assert.equal(signin.running("desk1"), false);
+  assert.equal(core.getHandoff(h.id)!.status, "active");
+  assert.match((await stop(a.id, owner)).body.error, /already over/);
+  assert.ok(!JSON.stringify(core.events("desk1", 20)).includes(SECRET));
+
+  // A sign-in in the owner's own takeover is only the owner's to stop.
+  core.finishHandoff(h.id, "done", "you");
+  core.setController("desk1", "human", "you");
+  const b = signin.start({ vm: "desk1" }, "ent_bank00001", "alice.novak", SECRET);
+  assert.equal((await stop(b.id, holder)).status, 401);
+  assert.equal((await stop(b.id, owner)).body.status, "cancelled");
+  assert.equal(signin.running("desk1"), false);
+});
+
 test("the open tab offers the sign-ins of its site: www, other subdomains and any path, never a look-alike", async () => {
   const db = openDb(mkdtempSync(join(tmpdir(), "tandesk-vault-")));
   closers.push(() => db.raw.close());

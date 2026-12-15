@@ -177,6 +177,8 @@ export function createSignIn(
   opts: { planner?: Planner; makeLearnTab?: (page: Page) => LearnTab; clock?: Clock; limitMs?: number } = {},
 ) {
   const running = new Set<string>();
+  /** Each running attempt's way to stop it, and its run, which ends once the attempt is written down. */
+  const stops = new Map<string, { stop: () => void; job: Promise<void> }>();
   /** Desktops where a field is being filled by hand (fill): one at a time, never during a sign-in. */
   const filling = new Set<string>();
   const recipes = createRecipes(db);
@@ -248,7 +250,9 @@ export function createSignIn(
       db.run("UPDATE signins SET step = ? WHERE id = ?", step, id);
       core.changes.emit("change", "signins");
     };
-    (async () => {
+    let stop = () => {};
+    const stopped = new Promise<"stopped">((r) => (stop = () => r("stopped")));
+    const job = (async () => {
       let outcome: { status: SignInRow["status"]; step: string };
       let opened = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -262,11 +266,13 @@ export function createSignIn(
       work.catch(() => {});
       const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), opts.limitMs ?? LIMIT_MS)));
       try {
-        const done = await Promise.race([work, late]);
-        if (done) outcome = done;
+        const done = await Promise.race([work, late, stopped]);
+        if (done && done !== "stopped") outcome = done;
         else {
           over = true;
-          outcome = { status: "failed", step: "The sign-in took too long, so Tandesk stopped it. Finish in the live view." };
+          outcome = done
+            ? { status: "cancelled", step: "You stopped the sign-in. Finish in the live view, or try again." }
+            : { status: "failed", step: "The sign-in took too long, so Tandesk stopped it. Finish in the live view." };
           // A browser call still hanging goes with the DevTools connection, so it can't type later.
           await browser.disconnect(vm).catch(() => {});
         }
@@ -289,7 +295,31 @@ export function createSignIn(
       if (outcome.status === "signed_in" && handoff && live(scope)) core.finishHandoff(handoff, `Signed in to ${entry.label} from the vault.`, "you (vault)");
       db.run("UPDATE signins SET status = ?, step = ?, ended_at = ? WHERE id = ?", outcome.status, outcome.step, now(), id);
       core.changes.emit("change", "signins");
-    })().catch((e) => console.warn("[signin]", e?.name ?? "error"));
+    })()
+      .catch((e) => console.warn("[signin]", e?.name ?? "error"))
+      .finally(() => stops.delete(id));
+    stops.set(id, { stop, job });
+    return get(id)!;
+  }
+
+  /**
+   * Stop a running sign-in: nothing more is typed, its password is dropped, and the buttons are free
+   * again. Resolves with the attempt once it is written down (or after a few seconds, still running).
+   */
+  async function cancel(id: string) {
+    const row = get(id);
+    if (row?.status !== "running") throw new UserError("This sign-in is already over.");
+    const run = stops.get(id);
+    if (!run) {
+      // Not running in this process: nothing is left to stop, only the row to close.
+      db.run("UPDATE signins SET status = 'cancelled', step = 'You stopped the sign-in.', ended_at = ? WHERE id = ? AND status = 'running'", now(), id);
+      core.changes.emit("change", "signins");
+      return get(id)!;
+    }
+    run.stop();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([run.job, new Promise((r) => (timer = setTimeout(r, 5000)))]);
+    clearTimeout(timer);
     return get(id)!;
   }
 
@@ -401,7 +431,7 @@ export function createSignIn(
     return { host, entries: entries.sort((a, b) => rank(b) - rank(a)) };
   }
 
-  return { start, fill, get, suggest, running: (vm: string) => running.has(vm), recipes: { list: recipes.list, forget: recipes.forget } };
+  return { start, cancel, fill, get, suggest, running: (vm: string) => running.has(vm), recipes: { list: recipes.list, forget: recipes.forget } };
 }
 
 export type SignIn = ReturnType<typeof createSignIn>;

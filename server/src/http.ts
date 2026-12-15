@@ -317,10 +317,10 @@ export function createHttp(ctx: Ctx) {
         b.username = b.password = undefined;
       }
     }
-    if ((m = path.match(/^\/signins\/([\w-]+)$/)) && method === "GET") {
+    if ((m = path.match(/^\/signins\/([\w-]+)(\/cancel)?$/)) && method === (m[2] ? "POST" : "GET")) {
       const row = signin.get(m[1]);
-      if (!row || (!admin && handoff?.id !== row.handoff)) throw new HttpError(admin ? 404 : 401, admin ? "not found" : "unauthorized");
-      return send(res, 200, row);
+      if (!row || (!admin && (!row.handoff || handoff?.id !== row.handoff))) throw new HttpError(admin ? 404 : 401, admin ? "not found" : "unauthorized");
+      return send(res, 200, m[2] ? await signin.cancel(row.id) : row);
     }
     if ((m = path.match(/^\/vault\/sealed\/([\w-]+)$/)) && method === "GET") {
       if (!admin && !handoff) throw new HttpError(401, "unauthorized");

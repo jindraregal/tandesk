@@ -196,7 +196,7 @@ input[type="file"] { padding: 8px; font-size: 14px; }
 
 /* The sign-in panel while driving */
 .vpanel { padding: 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0; }
-.vpanel > :empty, .vpanel > * > :empty:not(input) { display: none; }
+.vpanel > :empty:not(input), .vpanel > * > :empty:not(input) { display: none; }
 .vpanel-head { display: flex; align-items: center; gap: 8px; }
 .vpanel-head .ico { color: var(--muted); }
 .vpanel-head .host { color: var(--muted); font-weight: 400; }
@@ -210,6 +210,7 @@ input[type="file"] { padding: 8px; font-size: 14px; }
 .acct-fill { display: none; gap: 6px; padding: 0 0 10px 46px; }
 .acct.open .acct-fill { display: grid; }
 .vstep { color: var(--accent); }
+.vstep-row:has(.vstep:empty):has([data-role="stop"][hidden]) { display: none; }
 button[aria-busy="true"]:disabled { opacity: 1; }
 .chips { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .chips button { min-height: 36px; padding: 0 6px; font-size: 14px; border-radius: 10px; }
