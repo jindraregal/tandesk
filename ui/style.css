@@ -207,6 +207,8 @@ input[type="file"] { padding: 8px; font-size: 14px; }
 .acct-name b { font-weight: 600; }
 .acct-fill { display: none; gap: 6px; padding: 0 0 10px 46px; }
 .acct.open .acct-fill { display: grid; }
+.vstep { color: var(--accent); }
+button[aria-busy="true"]:disabled { opacity: 1; }
 .chips { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .chips button { min-height: 36px; padding: 0 6px; font-size: 14px; border-radius: 10px; }
 

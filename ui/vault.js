@@ -690,6 +690,8 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
     return;
   }
   let busy = false;
+  /** What runs while busy: the sign-in's id and the button pressed ("sign", or what a fill types). */
+  let active = null;
   let step = "";
   let view = "";
   /** The owner's sign-ins that are on, read from the vault at the first search. */
@@ -704,7 +706,17 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
     const out = part("step");
     if (out) out.textContent = step;
   };
-  const lock = (on) => el.querySelectorAll("[data-sign],[data-fill]").forEach((b) => (b.disabled = on));
+  // While something runs every button is off, but the one pressed says so and stays bright: a sign-in
+  // can take a minute or two (2FA in the live view), and a list of greyed buttons alone reads as broken.
+  const lock = (on) =>
+    el.querySelectorAll("[data-sign],[data-fill]").forEach((b) => {
+      b.disabled = on;
+      const sign = b.hasAttribute("data-sign");
+      const mine = on && active?.id === b.closest("[data-entry]")?.dataset.entry && active.what === (sign ? "sign" : b.dataset.fill);
+      if (mine) b.setAttribute("aria-busy", "true");
+      else b.removeAttribute("aria-busy");
+      if (sign) b.textContent = mine ? "Signing in…" : "Sign in";
+    });
   const row = (e, first) => `<div class="acct${opened === e.id ? " open" : ""}" data-entry="${esc(e.id)}">
       <div class="acct-main">
         ${avatar(e.label)}
@@ -721,12 +733,13 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
       </div>
     </div>`;
 
+  // The step sits under the heading: below a long list of sign-ins a phone wouldn't show it.
   el.innerHTML = `${head}
+    <div class="small vstep" data-role="step" aria-live="polite"></div>
     <div class="small muted" data-role="note"></div>
     <div class="accts" data-role="here"></div>
     <input type="search" data-role="q" placeholder="Search all sign-ins" aria-label="Search all sign-ins" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <div class="accts" data-role="found"></div>
-    <div class="small muted" data-role="step" aria-live="polite"></div>`;
+    <div class="accts" data-role="found"></div>`;
 
   function paintHere() {
     view = viewOf(data);
@@ -796,8 +809,9 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
     }
   }
 
-  async function run(work) {
+  async function run(work, act) {
     busy = true;
+    active = act;
     lock(true);
     try {
       await work();
@@ -805,6 +819,7 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
       say(/operation|decrypt/i.test(err.message) ? COULD_NOT_OPEN : err.message);
     } finally {
       busy = false;
+      active = null;
       lock(false);
     }
   }
@@ -816,7 +831,7 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
       const attempt = await call(`${base}/signin`, { method: "POST", body: { entry: entry.id, username: secret.username, password: secret.password } });
       secret = null;
       await follow(attempt, entry.label);
-    });
+    }, { id: entry.id, what: "sign" });
 
   const where = (e) => {
     try {
@@ -855,7 +870,7 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
       } finally {
         secret = null;
       }
-    });
+    }, { id: entry.id, what });
 
   el.addEventListener("click", (ev) => {
     const b = ev.target.closest("button");
@@ -883,7 +898,7 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
   names();
   // A sign-in already running here (the page was reloaded, say) is followed, not started again.
   const live = data.attempts?.find((a) => a.status === "running");
-  if (live) run(() => follow(live, live.label));
+  if (live) run(() => follow(live, live.label), { id: live.entry, what: "sign" });
 
   const timer = setInterval(async () => {
     if (!el.isConnected) return clearInterval(timer);
