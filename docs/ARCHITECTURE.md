@@ -87,6 +87,9 @@ This buys three things:
 - gives that browser the live view of that one desktop with input, plus a **Done** button and an
   optional note for Claude. The live view is closed by the server when the handoff ends.
 
+Only the owner, from the app's list, can **dismiss** a request without doing it: the link stops
+working, a desktop a human had goes back to Claude, and `wait_for_human` returns `dismissed`.
+
 The push notification never carries the token. It deep-links into the signed-in app
 (`/#/vm/<name>?handoff=<id>`).
 
@@ -207,7 +210,9 @@ be kept in the app, so a login is one tap instead of typing, in a handoff or a t
     Kept steps count as working (`last_ok_at`) only after a confirmed sign-in.
 - **The model is out.** While a sign-in runs, the desktop's screen is held: every screen and
   browser tool refuses, on top of the takeover lock. Handing the desktop back (Done, Hand back to
-  Claude, or any other way) stops a running sign-in before its next step.
+  Claude, or any other way) stops a running sign-in before its next step. *Cancel* next to its step
+  (the owner, or whoever holds that handoff) stops it at once, as the time limit does: the DevTools
+  connection is dropped and the password cleared.
 - **2FA and captchas** stay with the owner in the live view. The sign-in only watches for success:
   a cookie (Instagram `sessionid`), the tab leaving the sign-in hosts (Google, Lidl), or, for
   other sites, as described under learned steps. Success ends a handoff with a note for Claude;
