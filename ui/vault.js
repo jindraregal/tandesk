@@ -5,7 +5,7 @@
 // server to type.
 import { icon } from "/icons.js";
 import { fingerprint, makeDeviceKeys, open, seal, signApproval } from "/vault-crypto.js";
-import { duplicates, makePrint, newId, planImport, readExport, saveImport } from "/vault-import.js";
+import { accountOf, duplicates, makePrint, newId, oneEach, planImport, readExport, saveImport } from "/vault-import.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const ago = (ms) => {
@@ -783,7 +783,8 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
 
   function paintHere() {
     view = viewOf(data);
-    const here = data.entries;
+    // A sign-in saved twice (an import on top of one saved by hand) is one row.
+    const here = oneEach(data.entries, nameOf);
     const found = [...el.querySelectorAll('[data-role="found"] [data-entry]')].map((r) => r.dataset.entry);
     if (!here.some((e) => e.id === opened) && !found.includes(opened)) opened = here[0]?.id ?? null;
     part("host").textContent = here.length && data.host ? `· ${data.host}` : "";
@@ -795,6 +796,8 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
     panel.hidden = false;
     say(step);
     lock(busy);
+    // What the search found leaves out the site's sign-ins, which may have just changed.
+    if (part("q").value.trim()) paintFound();
   }
 
   async function paintFound() {
@@ -810,10 +813,10 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
         return;
       }
     }
-    const here = new Set(data.entries.map((e) => e.id));
     const draw = () => {
       if (seq !== searches || !el.isConnected) return [];
-      const list = rankSignIns(rest.filter((e) => !here.has(e.id)), query);
+      const here = new Set(data.entries.flatMap((e) => [e.id, accountOf(e, nameOf)]));
+      const list = oneEach(rankSignIns(rest.filter((e) => !here.has(e.id) && !here.has(accountOf(e, nameOf))), query), nameOf);
       const shown = list.slice(0, 6);
       const more = list.length > shown.length ? `<div class="small muted">${list.length - shown.length} more match less of it: add a word to bring the one you want up.</div>` : "";
       part("found").innerHTML = shown.map((e) => row(e, false)).join("") + more || `<span class="small muted">Nothing matches.</span>`;

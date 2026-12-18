@@ -28,6 +28,24 @@ export function locate(p: Page, target: string) {
 
 type Session = { server: Server; port: number; browser: Browser; current: number };
 
+/** What is known of a tab: on screen, focused (its window has the keyboard), and `rank` in the activation order (0 = last activated). */
+export type TabState = { shown: boolean; focused: boolean; rank: number };
+
+/**
+ * The tab the owner looks at: on screen first, then the focused one, then the one activated last,
+ * then the one tools selected (`current`), then the newest. Several windows each show a tab, and
+ * tabs are listed in the order they were opened, so the first one shown is not necessarily it.
+ */
+export function pickTab(tabs: TabState[], current: number): number {
+  const key = (i: number) => [Number(!tabs[i].shown), Number(!tabs[i].focused), tabs[i].rank, Number(i !== current), -i];
+  const order = tabs.map((_, i) => i).sort((a, b) => {
+    const ka = key(a), kb = key(b);
+    for (let k = 0; k < ka.length; k++) if (ka[k] !== kb[k]) return ka[k] - kb[k];
+    return 0;
+  });
+  return order.length ? order[0] : -1;
+}
+
 export function createBrowser(docker: DockerApi) {
   const sessions = new Map<string, Session>();
   const connecting = new Map<string, Promise<Session>>();
@@ -110,23 +128,54 @@ export function createBrowser(docker: DockerApi) {
   }
 
   /**
-   * The tab the owner sees in the live view: the selected one when it is visible, else the first
-   * visible one, else the one tools act on. Unlike page(), it brings no tab to the front.
+   * The tab the owner sees in the live view (pickTab), else the one tools act on. Unlike page(), it
+   * brings no tab to the front.
    */
   async function visiblePage(vm: string): Promise<Page> {
     const s = await session(vm);
     const all = pages(s);
-    const shown = await shownOf(all);
-    if (all[s.current] && shown[s.current]) return all[s.current];
-    const i = shown.indexOf(true);
-    return i >= 0 ? all[i] : page(vm);
+    const tabs = await statesOf(vm, all);
+    const i = pickTab(tabs, s.current);
+    return i >= 0 && tabs[i].shown ? all[i] : page(vm);
   }
 
-  /** Which tabs are on screen; one that doesn't answer within a second counts as hidden. */
-  function shownOf(all: Page[]): Promise<boolean[]> {
-    return Promise.all(
-      all.map((p) => Promise.race([p.evaluate(() => document.visibilityState === "visible").catch(() => false), new Promise<boolean>((r) => setTimeout(() => r(false), 1000))])),
-    );
+  /** Page target ids, the last activated first: Chromium's DevTools list keeps that order. */
+  async function activationOrder(vm: string): Promise<string[]> {
+    const r = await docker.exec(vm, ["curl", "-sf", "--noproxy", "*", "-m", "2", `http://127.0.0.1:${CDP_PORT}/json/list`], { as: "desk" }).catch(() => null);
+    if (r?.exitCode !== 0) return [];
+    try {
+      return (JSON.parse(r.stdout.toString()) as { id: string; type: string }[]).filter((t) => t.type === "page").map((t) => t.id);
+    } catch {
+      return [];
+    }
+  }
+
+  const targetIds = new WeakMap<Page, string>();
+  async function targetId(p: Page): Promise<string> {
+    const known = targetIds.get(p);
+    if (known) return known;
+    const cdp = await p.context().newCDPSession(p);
+    try {
+      const id = (await cdp.send("Target.getTargetInfo")).targetInfo.targetId;
+      targetIds.set(p, id);
+      return id;
+    } finally {
+      await cdp.detach().catch(() => {});
+    }
+  }
+
+  /** Each tab's TabState; one that doesn't answer within a second counts as hidden. */
+  async function statesOf(vm: string, all: Page[]): Promise<TabState[]> {
+    const late = <T>(v: T) => new Promise<T>((r) => setTimeout(() => r(v), 1000));
+    const [order, looks, ids] = await Promise.all([
+      activationOrder(vm),
+      Promise.all(all.map((p) => Promise.race([p.evaluate(() => [document.visibilityState === "visible", document.hasFocus()]).catch(() => [false, false]), late([false, false])]))),
+      Promise.all(all.map((p) => Promise.race([targetId(p).catch(() => ""), late("")]))),
+    ]);
+    return all.map((_, i) => {
+      const at = ids[i] ? order.indexOf(ids[i]) : -1;
+      return { shown: looks[i][0], focused: looks[i][0] && looks[i][1], rank: at >= 0 ? at : Infinity };
+    });
   }
 
   /**
@@ -141,10 +190,7 @@ export function createBrowser(docker: DockerApi) {
         s = await session(vm);
       }
       const all = pages(s);
-      const shown = await shownOf(all);
-      const i = shown.indexOf(true);
-      const p = all[s.current] && shown[s.current] ? all[s.current] : i >= 0 ? all[i] : (all[s.current] ?? all[all.length - 1]);
-      return p?.url() ?? "";
+      return all[pickTab(await statesOf(vm, all), s.current)]?.url() ?? "";
     } catch {
       return "";
     }

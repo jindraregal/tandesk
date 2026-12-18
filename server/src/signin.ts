@@ -425,7 +425,7 @@ export function createSignIn(
     };
     const entries = vault.entries().filter((e) => e.enabled).map((e) => {
       const match = !!site && sitesOf(e).has(site);
-      return { id: e.id, label: e.label, platform: e.platform, url: e.url, updated_at: e.updated_at, match, exact: match && onHost(e) };
+      return { id: e.id, label: e.label, platform: e.platform, url: e.url, site: siteOfEntry(e), updated_at: e.updated_at, match, exact: match && onHost(e) };
     });
     const rank = (e: { match: boolean; exact: boolean }) => Number(e.match) + Number(e.exact);
     return { host, entries: entries.sort((a, b) => rank(b) - rank(a)) };

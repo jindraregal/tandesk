@@ -389,3 +389,15 @@ test("the owner dismisses a request: Claude's wait ends with dismissed, the desk
   assert.equal(s.core.getHandoff(h2.id)!.status, "dismissed");
   assert.equal(s.core.getVm("desk1")!.controller, "human");
 });
+
+test("the sign-in panel lists an account once, though the vault holds it twice", () => {
+  const e = (id: string, site: string, updated_at: number) => ({ id, label: "Instagram", platform: "instagram", url: null, site, updated_at });
+  const names: Record<string, string> = { a: "folkopad", b: "other", c: "FolkOpad ", d: "folkopad" };
+  const username = (x: { id: string }) => names[x.id] ?? "";
+  const list = [e("a", "instagram.com", 1), e("b", "instagram.com", 1), e("c", "instagram.com", 5), e("d", "folkopad.cz", 1), e("x", "instagram.com", 9), e("y", "instagram.com", 9)];
+  // The copy changed last stands in the first one's place; another account, another site and
+  // sign-ins whose usernames this device hasn't read yet stay rows of their own.
+  assert.deepEqual(vi.oneEach(list, username).map((x: { id: string }) => x.id), ["c", "b", "d", "x", "y"]);
+  assert.equal(vi.accountOf(list[0], username), vi.accountOf(list[2], username));
+  assert.notEqual(vi.accountOf(list[4], username), vi.accountOf(list[5], username));
+});

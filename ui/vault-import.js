@@ -218,6 +218,31 @@ export async function saveImport(add, { devices, call, onProgress }) {
 
 // ---- tidying up -------------------------------------------------------------------
 
+/** The account a sign-in is for: its site and username, or the sign-in alone while its username isn't read. */
+export function accountOf(e, username) {
+  const u = String(username(e) ?? "").trim().toLowerCase();
+  return u ? `${e.site ?? ""}\n${u}` : `#${e.id}`;
+}
+
+/**
+ * One sign-in per account, for lists to pick from: of several saved for the same site and username,
+ * the one changed last, in the place of the first. The rest stay until tidied up under Sign-ins.
+ */
+export function oneEach(entries, username) {
+  const best = new Map();
+  for (const e of entries) {
+    const k = accountOf(e, username);
+    const b = best.get(k);
+    if (!b || e.updated_at > b.updated_at) best.set(k, e);
+  }
+  const out = [];
+  for (const e of entries) {
+    const b = best.get(accountOf(e, username));
+    if (b && !out.includes(b)) out.push(b);
+  }
+  return out;
+}
+
 /**
  * Sign-ins for the same account on the same site, as groups. `items`: {id, platform, url, site,
  * created_at, username, print}; those this device can't open (no print) are left out. In each group
