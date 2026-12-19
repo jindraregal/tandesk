@@ -655,7 +655,8 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
     changed("vms");
   }
 
-  async function requestHuman(principal: Principal, name: string, reason: string) {
+  /** `note`: what Tandesk tried or knows (the account usually used here), added to the notification. */
+  async function requestHuman(principal: Principal, name: string, reason: string, note = "") {
     const token = randomToken(32);
     const id = `hnd_${randomToken(9)}`;
     db.run(
@@ -665,7 +666,7 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
     log(name, principal.label, "asked for a human", reason);
     changed("handoffs");
     // The push goes to the signed-in app, not the token link.
-    await push.send({ title: `${name} needs you`, body: reason.slice(0, 180), url: `/#/vm/${name}?handoff=${id}`, tag: id });
+    await push.send({ title: `${name} needs you`, body: `${reason.slice(0, 180)}${note ? `\n${note.slice(0, 160)}` : ""}`, url: `/#/vm/${name}?handoff=${id}`, tag: id });
     return { id, link: `${config.publicUrl}/h/${token}` };
   }
 

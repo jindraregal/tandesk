@@ -7,6 +7,7 @@
 // the steps learned for it (autologin.ts).
 import type { Page } from "playwright-core";
 import { createRecipes, Misplaced, playwrightLearnTab, rulesPlanner, runLearned, type Clock, type LearnTab, type Planner } from "./autologin.ts";
+import { serviceOf, type Accounts } from "./accounts.ts";
 import type { BrowserApi } from "./browser.ts";
 import { UserError, type Core } from "./core.ts";
 import { randomToken } from "./crypto.ts";
@@ -174,7 +175,7 @@ export function createSignIn(
   browser: BrowserApi,
   vault: Vault,
   makeTab: (page: Page) => LoginTab = playwrightTab,
-  opts: { planner?: Planner; makeLearnTab?: (page: Page) => LearnTab; clock?: Clock; limitMs?: number } = {},
+  opts: { planner?: Planner; makeLearnTab?: (page: Page) => LearnTab; clock?: Clock; limitMs?: number; accounts?: Accounts } = {},
 ) {
   const running = new Set<string>();
   /** Each running attempt's way to stop it, and its run, which ends once the attempt is written down. */
@@ -242,6 +243,9 @@ export function createSignIn(
     const platform = platformOf(entry);
     const builtIn = !!PLATFORMS[entry.platform];
     const creds = { username, password };
+    // Which account this is, as accounts.ts keeps it (an HMAC, not the name), counted if it signs in.
+    const account = opts.accounts?.accountId(username) ?? "";
+    let service = "";
     // Set when the attempt is over or cut off: from then on nothing more is typed or reported.
     let over = false;
     const isLive = () => !over && live(scope);
@@ -257,6 +261,8 @@ export function createSignIn(
       let opened = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const work = (async () => {
+        // A Google sign-in started from a site's "Continue with Google" counts for that site too.
+        service = serviceOf(await Promise.resolve().then(() => browser.peekUrl(vm)).catch(() => ""));
         const tab = await openTab(vm, platform, builtIn);
         opened = true;
         return builtIn
@@ -288,6 +294,11 @@ export function createSignIn(
       creds.username = "";
       await browser.clearPasswords(vm).catch(() => {});
       core.log(vm, "you (vault)", `sign-in ${outcome.status.replace("_", " ")}`, entry.label);
+      if (outcome.status === "signed_in" && username) {
+        const site = siteOfEntry(entry);
+        opts.accounts?.recordId(site, account, entry.id);
+        if (service && service !== site) opts.accounts?.recordId(service, account, entry.id);
+      }
       running.delete(vm);
       core.holdScreen(vm, false);
       // A handoff ends before the attempt reads as done, so the owner's screen never sees it still
@@ -427,8 +438,12 @@ export function createSignIn(
       const match = !!site && sitesOf(e).has(site);
       return { id: e.id, label: e.label, platform: e.platform, url: e.url, site: siteOfEntry(e), updated_at: e.updated_at, match, exact: match && onHost(e) };
     });
+    // Among equals, the account used most for this service comes first (for Google's pages, the site
+    // the sign-in is for, else Google), then the one used last.
+    const used = opts.accounts?.entryUses([serviceOf(url), site]) ?? new Map<string, { uses: number; last: number }>();
+    const counted = entries.map((e) => ({ ...e, uses: used.get(e.id)?.uses ?? 0, last: used.get(e.id)?.last ?? 0 }));
     const rank = (e: { match: boolean; exact: boolean }) => Number(e.match) + Number(e.exact);
-    return { host, entries: entries.sort((a, b) => rank(b) - rank(a)) };
+    return { host, entries: counted.sort((a, b) => rank(b) - rank(a) || b.uses - a.uses || b.last - a.last).map(({ last, ...e }) => e) };
   }
 
   return { start, cancel, fill, get, suggest, running: (vm: string) => running.has(vm), recipes: { list: recipes.list, forget: recipes.forget } };

@@ -739,7 +739,7 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
   let searches = 0;
   /** The sign-in showing its fill buttons: the first one for the site until the owner picks another. */
   let opened = null;
-  const viewOf = (d) => JSON.stringify([d.host, d.others, d.entries.map((e) => [e.id, e.label, e.updated_at])]);
+  const viewOf = (d) => JSON.stringify([d.host, d.others, d.entries.map((e) => [e.id, e.label, e.updated_at, e.uses])]);
   const part = (role) => el.querySelector(`[data-role="${role}"]`);
   const say = (s) => {
     step = s ?? "";
@@ -760,7 +760,7 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
   const row = (e, first) => `<div class="acct${opened === e.id ? " open" : ""}" data-entry="${esc(e.id)}">
       <div class="acct-main">
         ${avatar(e.label)}
-        <button type="button" class="acct-name" data-open aria-expanded="${opened === e.id}"><b>${esc(e.label)}</b><span class="small muted">${esc(nameOf(e) || e.site || "")}</span></button>
+        <button type="button" class="acct-name" data-open aria-expanded="${opened === e.id}"><b>${esc(e.label)}</b><span class="small muted">${esc(nameOf(e) || e.site || "")}${e.uses ? ` · used ${e.uses}×` : ""}</span></button>
         <button type="button" class="${first ? "primary" : "tinted"} sm" data-sign>Sign in</button>
       </div>
       <div class="acct-fill">

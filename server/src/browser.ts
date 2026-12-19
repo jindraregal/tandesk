@@ -3,7 +3,7 @@
 // `docker exec socat` stream, and Playwright attaches to the *same* visible
 // browser the human sees in the takeover view (same tabs, same logins).
 import { createServer, type Server } from "node:net";
-import { chromium, type Browser, type Page } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import type { DockerApi } from "./docker.ts";
 
 const CDP_PORT = 9222;
@@ -49,6 +49,8 @@ export function pickTab(tabs: TabState[], current: number): number {
 export function createBrowser(docker: DockerApi) {
   const sessions = new Map<string, Session>();
   const connecting = new Map<string, Promise<Session>>();
+  /** Called with each browser context Tandesk connects to (accounts.ts counts account picks). */
+  const contextHooks: ((context: BrowserContext, vm: string) => void)[] = [];
 
   async function cdpVersion(vm: string): Promise<{ webSocketDebuggerUrl: string } | null> {
     // As `desk`: Claude's own user is firewalled off the DevTools port.
@@ -99,6 +101,7 @@ export function createBrowser(docker: DockerApi) {
       if (sessions.get(vm) === session) sessions.delete(vm);
     });
     sessions.set(vm, session);
+    for (const c of browser.contexts()) for (const hook of contextHooks) hook(c, vm);
     return session;
   }
 
@@ -323,7 +326,9 @@ export function createBrowser(docker: DockerApi) {
     await disconnect(vm);
   }
 
-  return { page, visiblePage, peekUrl, pageInfo, snapshot, tabs, selectTab, newTab, closeTab, upload, clearPasswords, disconnect, shutdown };
+  const onContext = (hook: (context: BrowserContext, vm: string) => void) => void contextHooks.push(hook);
+
+  return { onContext, page, visiblePage, peekUrl, pageInfo, snapshot, tabs, selectTab, newTab, closeTab, upload, clearPasswords, disconnect, shutdown };
 }
 
 export type BrowserApi = ReturnType<typeof createBrowser>;

@@ -9,6 +9,7 @@ import { locate, type BrowserApi } from "./browser.ts";
 import type { Desktop, DesktopAction } from "./desktop.ts";
 import { HOME, type DockerApi, type RunAs } from "./docker.ts";
 import type { VmRow } from "./db.ts";
+import { CHOOSER_HOST, type Accounts } from "./accounts.ts";
 
 export const INSTRUCTIONS = `Tandesk gives you durable, named Linux desktops ("virtual PCs") that keep running between conversations: \
 a full Xfce desktop with Chromium (persistent logins), a root-capable terminal, and files. Use them for anything you can't do \
@@ -31,7 +32,7 @@ browser_upload with its absolute path — never the native file dialog. Large fi
 - When you're done with a desktop, put it to sleep (vm_power sleep), or stop it if it won't be needed for days. Idle desktops \
 also fall asleep on their own (vm_auto_sleep); any tool call wakes them.`;
 
-type Ctx = { config: Config; core: Core; docker: DockerApi; desktop: Desktop; browser: BrowserApi };
+type Ctx = { config: Config; core: Core; docker: DockerApi; desktop: Desktop; browser: BrowserApi; accounts?: Accounts };
 
 const text = (t: string): CallToolResult => ({ content: [{ type: "text", text: t }] });
 const json = (v: unknown): CallToolResult => text(JSON.stringify(v, null, 2));
@@ -47,7 +48,7 @@ function cap(s: string, max = 30_000) {
 const vmArg = { vm: z.string().describe("Desktop name"), key: z.string().optional().describe("Access key, if this session hasn't used the desktop yet") };
 
 export function createMcpServer(ctx: Ctx, principal: () => Principal) {
-  const { config, core, docker, desktop, browser } = ctx;
+  const { config, core, docker, desktop, browser, accounts } = ctx;
   const server = new McpServer({ name: "tandesk", version: "0.1.0" }, { instructions: INSTRUCTIONS, capabilities: { logging: {} } });
 
   /** Register a tool with uniform error handling: UserError → readable isError result. */
@@ -543,14 +544,39 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
 
   tool(
     "request_human",
-    "Ask the user to take over the desktop: captchas, logins, 2FA, payment, anything you must not or cannot do. Returns a one-time link to show the user verbatim (it opens the live desktop); they also get a push notification. Then call wait_for_human.",
-    { ...vmArg, reason: z.string().describe("What the user should do, e.g. 'Sign in to Google' (they may do it from their vault in one tap) or 'Solve the captcha on the LinkedIn login page'") },
+    "Ask the user to take over the desktop: captchas, logins, 2FA, payment, anything you must not or cannot do. Returns a one-time link to show the user verbatim (it opens the live desktop); they also get a push notification. Then call wait_for_human. If the open tab is Google's account chooser (e.g. after 'Continue with Google') and one account is nearly always used for that service, Tandesk first picks it, and returns status signed_in without asking the user when that works.",
+    {
+      ...vmArg,
+      reason: z.string().describe("What the user should do, e.g. 'Sign in to Google' (they may do it from their vault in one tap) or 'Solve the captcha on the LinkedIn login page'"),
+      usual_account: z.boolean().optional().describe("false: don't pick the usually used account first (the task needs another one)"),
+    },
     async (args) => {
-      await use(args, "request human", args.reason);
-      const h = await core.requestHuman(principal(), args.vm, args.reason);
+      const vm = await use(args, "request human", args.reason);
+      let note = "";
+      if (accounts && args.usual_account !== false) {
+        try {
+          // Only Claude's own turn, on a chooser already open: never while the owner drives or a sign-in types.
+          core.assertAgentControl(vm);
+          if (new URL(await browser.peekUrl(args.vm)).hostname === CHOOSER_HOST) {
+            const out = await accounts.tryUsual(await browser.visiblePage(args.vm));
+            if (out.status === "signed_in") {
+              core.log(args.vm, "tandesk", "signed in with the usual account", out.service);
+              return json({ status: "signed_in", account: out.identity, service: out.service, note: out.step, next: "The user wasn't asked. Take a snapshot and continue." });
+            }
+            if (out.status === "failed") {
+              core.log(args.vm, "tandesk", "usual account didn't sign in", out.service);
+              note = out.step;
+            } else if (out.status === "none" && out.hint) note = `Used most here: ${out.hint.identity}.`;
+          }
+        } catch {
+          // Nothing to try: the user is asked as usual.
+        }
+      }
+      const h = await core.requestHuman(principal(), args.vm, args.reason, note);
       return json({
         handoff_id: h.id,
         link: h.link,
+        ...(note ? { note } : {}),
         tell_the_user: `Please open ${h.link} to ${args.reason.replace(/\.$/, "")}, then press "Done" there.`,
         next: "Call wait_for_human with handoff_id.",
       });

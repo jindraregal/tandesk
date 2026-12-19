@@ -20,8 +20,9 @@ import type { Push } from "./push.ts";
 import { requestOrigin, type Tokens } from "./tokens.ts";
 import { PLATFORMS, siteOfEntry, sitesOf, type Vault } from "./vault.ts";
 import type { SignIn } from "./signin.ts";
+import type { Accounts } from "./accounts.ts";
 
-type Ctx = { config: Config; core: Core; docker: DockerApi; desktop: Desktop; browser: BrowserApi; push: Push; tokens: Tokens; vault: Vault; signin: SignIn };
+type Ctx = { config: Config; core: Core; docker: DockerApi; desktop: Desktop; browser: BrowserApi; push: Push; tokens: Tokens; vault: Vault; signin: SignIn; accounts?: Accounts };
 
 const UI_DIR = resolve(fileURLToPath(new URL("../../ui", import.meta.url)));
 const NOVNC_DIR = resolve(fileURLToPath(new URL("../node_modules/@novnc/novnc", import.meta.url)));

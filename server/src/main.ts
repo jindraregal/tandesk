@@ -1,3 +1,4 @@
+import { createAccounts } from "./accounts.ts";
 import { createBrowser } from "./browser.ts";
 import { loadConfig } from "./config.ts";
 import { createCore } from "./core.ts";
@@ -24,9 +25,11 @@ core.onBeforeStop((vm) => browser.shutdown(vm));
 const patching = createPatching(config, db, docker, core, browser);
 core.onWake((vm) => patching.onWake(vm));
 const vault = createVault(db);
+const accounts = createAccounts(db, config.secrets.signingKey);
+browser.onContext(accounts.watch);
 const planner = config.anthropicApiKey ? claudePlanner({ apiKey: config.anthropicApiKey, model: config.signinModel }) : undefined;
-const signin = createSignIn(db, core, browser, vault, undefined, { planner });
-const server = createHttp({ config, core, docker, desktop, browser, push, tokens, vault, signin });
+const signin = createSignIn(db, core, browser, vault, undefined, { planner, accounts });
+const server = createHttp({ config, core, docker, desktop, browser, push, tokens, vault, signin, accounts });
 
 server.listen(config.port, "0.0.0.0", () => {
   console.log(`[tandesk] listening on :${config.port} — ${config.publicUrl}`);

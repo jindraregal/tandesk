@@ -14,6 +14,7 @@ import { createHttp } from "../src/http.ts";
 import { createPush } from "../src/push.ts";
 import { createTokens } from "../src/tokens.ts";
 import { createSignIn, runSteps, PASSWORD_FIELD, USERNAME_FIELD, type LoginTab } from "../src/signin.ts";
+import { createAccounts } from "../src/accounts.ts";
 import { createVault, mayTypeOn, PLATFORMS, platformOf, siteOf, startsOn, onLoginPage } from "../src/vault.ts";
 // @ts-ignore: plain browser module, no types
 import * as vc from "../../ui/vault-crypto.js";
@@ -197,8 +198,9 @@ async function vaultServer(site: ReturnType<typeof fakeSite>) {
   const vault = createVault(db);
   const page = { shown: "https://www.youtube.com/" };
   const browser = { page: async () => ({ url: () => page.shown }), visiblePage: async () => ({ url: () => page.shown, reload: async () => {}, waitForLoadState: async () => {} }), peekUrl: async () => page.shown, newTab: async () => ({ goto: async () => {}, waitForLoadState: async () => {} }), clearPasswords: async () => {}, disconnect: async () => {} } as any;
-  const signin = createSignIn(db, core, browser, vault, () => site.tab);
-  const server = createHttp({ config, core, docker, desktop: {} as any, browser, push, tokens: createTokens(config, db), vault, signin });
+  const accounts = createAccounts(db, config.secrets.signingKey);
+  const signin = createSignIn(db, core, browser, vault, () => site.tab, { accounts });
+  const server = createHttp({ config, core, docker, desktop: {} as any, browser, push, tokens: createTokens(config, db), vault, signin, accounts });
   await new Promise<void>((res) => server.listen(0, "127.0.0.1", res));
   closers.push(() => (server.close(), server.closeAllConnections(), db.raw.close()));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -219,12 +221,12 @@ async function vaultServer(site: ReturnType<typeof fakeSite>) {
   const k = await vc.makeDeviceKeys();
   const dev = (await call("/api/vault/devices", { name: "phone", enc_key: k.encKey, sign_key: k.signKey })).body;
   db.run("INSERT INTO vms (name, size, controller, created_by, created_at, last_active_at) VALUES ('desk1', 'small', 'agent', 'test', 0, 0)");
-  return { dataDir, db, core, page, base, cookie, call, finish, k, dev };
+  return { dataDir, db, core, page, base, cookie, call, finish, k, dev, accounts };
 }
 
 test("over HTTP: sign in from a handoff, the handoff ends, and the password is stored nowhere", async () => {
   const site = fakeSite();
-  const { dataDir, db, core, page, base, cookie, call, finish, k, dev } = await vaultServer(site);
+  const { dataDir, db, core, page, base, cookie, call, finish, k, dev, accounts } = await vaultServer(site);
   const entry = { id: "ent_google0002", platform: "google", url: null };
   const box = await vc.seal(entry, dev, { username: "test@example.com", password: SECRET });
   assert.equal((await call("/api/vault/entries", { ...entry, label: "Google", sealed: { [dev.id]: box } })).status, 200);
@@ -256,6 +258,9 @@ test("over HTTP: sign in from a handoff, the handoff ends, and the password is s
   assert.match(core.getHandoff(h.id)!.note!, /Signed in to Google/);
   assert.equal(core.getVm("desk1")!.controller, "agent");
   assert.equal(site.typed.find((t) => t.selector === PASSWORD_FIELD)?.text, SECRET);
+  // The account counts as used for Google, under its HMAC: offered first next time.
+  assert.deepEqual(db.all("SELECT service, account, uses FROM account_uses").map((r) => ({ ...(r as object) })), [{ service: "google.com", account: accounts.accountId("Test@Example.com "), uses: 1 }]);
+  assert.deepEqual([...accounts.entryUses(["google.com"]).keys()], [entry.id]);
 
   // Nowhere to be found: history, activity log, the database files.
   const vaultView = (await call("/api/vault")).body;
@@ -266,7 +271,10 @@ test("over HTTP: sign in from a handoff, the handoff ends, and the password is s
   assert.deepEqual([await forget("example.com"), await forget("b%C3%BCcher.example"), await forget("%E0%A4%A")], [404, 404, 400]);
   assert.ok(!JSON.stringify(core.events("desk1")).includes(SECRET));
   db.raw.exec("PRAGMA wal_checkpoint(FULL)");
-  for (const f of ["tandesk.db", "tandesk.db-wal"].map((f) => join(dataDir, f)).filter(existsSync)) assert.ok(!readFileSync(f).includes(SECRET), f);
+  for (const f of ["tandesk.db", "tandesk.db-wal"].map((f) => join(dataDir, f)).filter(existsSync)) {
+    assert.ok(!readFileSync(f).includes(SECRET), f);
+    assert.ok(!readFileSync(f).includes("test@example.com"), `${f}: the username`);
+  }
 });
 
 test("only the saved sign-in page itself is reused: https, the same host and path", () => {

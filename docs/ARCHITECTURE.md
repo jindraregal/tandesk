@@ -223,6 +223,23 @@ be kept in the app, so a login is one tap instead of typing, in a handoff or a t
 - **History.** `signins` keeps each attempt (when, desktop, entry, outcome, last step), never a
   value. Each entry can be turned off; at most 3 attempts per handoff, and outside one 3 per site
   in 15 minutes.
+- **The usual account.** `accounts.ts` counts which account each service is used with: the
+  service (a registrable domain; on Google's sign-in pages the site the OAuth flow returns to, from
+  `redirect_uri`, `continue` or `origin`), an HMAC-SHA-256 of the account's identity keyed with
+  the signing key, the vault entry it went through, uses and last use (`account_uses`,
+  `account_entries`). Never a username in the clear, never a password. A use is a vault sign-in
+  that succeeded, or a pick in Google's account chooser, seen by a click listener Tandesk adds to
+  accounts.google.com pages while it is connected over CDP, whoever clicked (the owner, Claude or
+  Tandesk). A report is believed only from a page then on accounts.google.com or on the site it
+  names, so another site can count picks only for itself. The panel offers a site's sign-ins in
+  that order among equals. Before `request_human` asks the owner, if the visible tab is Google's
+  chooser and lists the account used for that service at least 3 times and in 3/4 of its uses,
+  Tandesk clicks it (only while Claude drives) and watches for 15 seconds. If the tab leaves
+  Google's host, the model gets `signed_in` and nobody is asked. If Google asks for a password, a
+  code or a captcha, or the tab stays, the owner is asked as before, with what was tried in the
+  notification. Nothing is typed. `usual_account: false` skips the try. Limits: a pick counts
+  whether or not the sign-in then succeeds, and picks while Tandesk isn't connected to the
+  desktop's browser aren't seen.
 
 ## Residential proxies
 
