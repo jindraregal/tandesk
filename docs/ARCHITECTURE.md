@@ -178,6 +178,29 @@ be kept in the app, so a login is one tap instead of typing, in a handoff or a t
   right before typing that the owner still drives and the field still has the cursor, and afterwards that
   the text landed there, else it clears it from every field. Password fields are emptied when the desktop
   is handed back.
+- **Capturing a sign-in.** Instead of entering a site in Manage, the owner taps **Capture sign-in**
+  in the panel (a handoff or a takeover), signs in in the live view as usual and taps **Save
+  sign-in**, or just Done / hands back (a capture still running is saved then). `capture.ts` watches
+  the desktop's Chromium over CDP for that time only: a listener in an isolated world of each page
+  and frame (`Page.createIsolatedWorld`, `addScriptToEvaluateOnNewDocument` with a world name, and
+  a binding with a random name bound to that world's execution context), so the page's own scripts
+  can neither see it nor report to it. On a click, Enter or a form's submit it reports the form's
+  username and password with locators of the fields (no value in them). The last password typed
+  over https into a sign-in form (not a new-password or registration form) wins, with the username
+  typed before it on the same registrable domain; the page where the username was typed becomes the
+  entry's address (a built-in platform's host makes a platform entry). A code field (one-time-code,
+  OTP words) only marks that the site asks for a code; its value is never reported or kept. The
+  plaintext exists only in server memory until Save: `seal.ts` seals it at once for every approved
+  device, exactly as the browser does (same boxes, tested against `ui/vault-crypto.js`), then it is
+  wiped; it never reaches the database, the activity log (only the site's name), errors or the
+  model, whose screen and browser tools are refused while the owner drives. The fields and buttons
+  become the site's learned steps (`signin_recipes`, source `captured`) unless steps there already
+  signed in. The owner, signed in to the app, replaces a sign-in saved before for the same account
+  on the same site; whoever holds only the handoff link adds one. A capture ends unsaved after 15
+  minutes, on Cancel, or when the desktop goes back to Claude without Done.
+- **Offered when Claude asks.** `request_human` looks up the vault's sign-ins for the site open in
+  the desktop (names only) and puts the first in the notification and in its answer
+  (`saved_signin`), so the user restores the session with one tap in the handoff.
 - **Learned steps for other sites.** Built-in platforms have fixed steps. For any other site,
   `autologin.ts` works the steps out from the page and keeps them per site (`signin_recipes`):
   which fields and buttons, as CSS locators, never a value. Later attempts replay them without

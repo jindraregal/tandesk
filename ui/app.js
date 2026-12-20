@@ -5,7 +5,7 @@
 //   #/settings    notifications, how to connect Claude
 import { mountViewer } from "/viewer.js";
 import { mountControls, toggleFull } from "/controls.js";
-import { mountSignIns, renderVault } from "/vault.js";
+import { capturedNote, mountSignIns, renderVault } from "/vault.js";
 import { icon } from "/icons.js";
 
 const app = document.getElementById("app");
@@ -349,12 +349,13 @@ async function renderVm(name, params) {
   paintSignIns();
   drive.addEventListener("click", action(async () => {
     if (handoff) {
-      await api(`/handoffs/${handoff.id}/done`, { method: "POST", body: { note: app.querySelector("#note").value || null } });
-      toast("Handed back to Claude");
+      const out = await api(`/handoffs/${handoff.id}/done`, { method: "POST", body: { note: app.querySelector("#note").value || null } });
+      toast(out?.captured ? `${capturedNote(out.captured)} Handed back to Claude.` : "Handed back to Claude");
       location.hash = `#/vm/${name}`;
       return;
     }
-    await api(`/vms/${name}/${human ? "release" : "takeover"}`, { method: "POST" });
+    const out = await api(`/vms/${name}/${human ? "release" : "takeover"}`, { method: "POST" });
+    if (out?.captured) toast(capturedNote(out.captured));
     human = !human;
     viewer.setViewOnly(!human);
     paintDrive();

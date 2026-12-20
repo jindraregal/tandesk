@@ -116,6 +116,11 @@ export function createBrowser(docker: DockerApi) {
     return s.browser.contexts().flatMap((c) => c.pages());
   }
 
+  /** The browser's contexts, for watching its pages (capture.ts). */
+  async function contexts(vm: string): Promise<BrowserContext[]> {
+    return (await session(vm)).browser.contexts();
+  }
+
   /** The tab tools act on: the last one selected, else the newest. Opens one if none. */
   async function page(vm: string): Promise<Page> {
     const s = await session(vm);
@@ -328,7 +333,7 @@ export function createBrowser(docker: DockerApi) {
 
   const onContext = (hook: (context: BrowserContext, vm: string) => void) => void contextHooks.push(hook);
 
-  return { onContext, page, visiblePage, peekUrl, pageInfo, snapshot, tabs, selectTab, newTab, closeTab, upload, clearPasswords, disconnect, shutdown };
+  return { onContext, contexts, page, visiblePage, peekUrl, pageInfo, snapshot, tabs, selectTab, newTab, closeTab, upload, clearPasswords, disconnect, shutdown };
 }
 
 export type BrowserApi = ReturnType<typeof createBrowser>;

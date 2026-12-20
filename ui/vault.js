@@ -718,13 +718,19 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
   } catch {
     return;
   }
-  if (!data.any || !el.isConnected) return;
+  if ((!data.any && !data.canCapture) || !el.isConnected) return;
   const me = await localDevice();
   if (!el.isConnected) return;
+  const capture = () => {
+    const box = el.querySelector('[data-role="capture"]');
+    // Saved: the next look at the site repaints its sign-ins, the new one with them.
+    if (box && data.canCapture) mountCapture(box, base, data.capture, { toast, onSaved: me ? () => (view = "") : undefined });
+  };
   const head = `<div class="vpanel-head">${icon.key}<b class="grow ellipsis">Sign-ins <span class="host" data-role="host"></span></b>${manage ? `<a class="small" href="#/vault">Manage</a>` : ""}</div>`;
   if (!me) {
     panel.hidden = false;
-    el.innerHTML = `${head}<div class="small muted">To use your saved sign-ins here, set up this device ${manage ? `under <a href="#/vault">Sign-ins</a>` : "in the Tandesk app, under Sign-ins"} first.</div>`;
+    el.innerHTML = `${head}${data.any ? `<div class="small muted">To use your saved sign-ins here, set up this device ${manage ? `under <a href="#/vault">Sign-ins</a>` : "in the Tandesk app, under Sign-ins"} first.</div>` : ""}<div data-role="capture"></div>`;
+    capture();
     return;
   }
   let busy = false;
@@ -779,7 +785,8 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
     <div class="small muted" data-role="note"></div>
     <div class="accts" data-role="here"></div>
     <input type="search" data-role="q" placeholder="Search all sign-ins" aria-label="Search all sign-ins" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <div class="accts" data-role="found"></div>`;
+    <div class="accts" data-role="found"></div>
+    <div data-role="capture"></div>`;
 
   function paintHere() {
     view = viewOf(data);
@@ -963,6 +970,7 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
 
   paintHere();
   names();
+  capture();
   // A sign-in already running here (the page was reloaded, say) is followed, not started again.
   const live = data.attempts?.find((a) => a.status === "running");
   if (live) run(() => follow(live, live.label), { id: live.entry, what: "sign" });
@@ -985,4 +993,86 @@ export async function mountSignIns(el, target, { toast, onDone, panel = el, mana
       }
     } catch {}
   }, 3000);
+}
+
+// ---- capturing a sign-in ------------------------------------------------------
+
+/** What a captured sign-in that was saved (or not) says, for a toast. */
+export function capturedNote(c) {
+  if (!c) return "";
+  if (!c.saved) return c.error ?? "The sign-in could not be saved.";
+  return `Saved the sign-in for ${c.label}${c.username ? ` (${c.username})` : ""}${c.twofa ? ", the code it asks for stays with you" : ""}.`;
+}
+
+/**
+ * Capture sign-in: Tandesk watches the desktop's browser while the owner signs in in the live
+ * view, then saves the site, its sign-in page, the username and password (sealed for the approved
+ * devices on the server) and the steps. Needs no device key here: nothing is opened on this device.
+ */
+function mountCapture(box, base, first, { toast, onSaved }) {
+  let state = first;
+  let busy = false;
+  let timer = null;
+  const tick = (on, what) => `<span class="${on ? "" : "muted"}">${on ? "✓" : "·"} ${what}</span>`;
+  function paint() {
+    if (!box.isConnected) return clearInterval(timer);
+    if (!state?.on) {
+      box.innerHTML = `<div class="row vcapture"><span class="small muted grow">Signing in by hand? Tandesk can remember it for next time.</span><button type="button" class="tinted sm" data-cap="start">Capture sign-in</button></div><div class="small" data-role="cap-say" aria-live="polite"></div>`;
+    } else {
+      box.innerHTML = `<div class="stack vcapture">
+        <div class="small"><b>Capturing${state.host ? ` · ${esc(state.host)}` : ""}</b>: sign in in the screen as usual, then tap Save. Codes and captchas are yours alone; Tandesk keeps no code.</div>
+        <div class="small chips">${tick(state.username, "username")} ${tick(state.password, "password")}${state.twofa ? ` ${tick(true, "code asked")}` : ""}</div>
+        <div class="row"><button type="button" class="primary sm" data-cap="save"${state.password ? "" : " disabled"}>Save sign-in</button><button type="button" class="sm" data-cap="cancel">Cancel</button></div>
+        <div class="small" data-role="cap-say" aria-live="polite"></div>
+      </div>`;
+    }
+    box.querySelectorAll("[data-cap]").forEach((b) => (b.disabled ||= busy));
+  }
+  const say = (s) => {
+    const out = box.querySelector('[data-role="cap-say"]');
+    if (out) out.textContent = s;
+  };
+  async function poll() {
+    if (!box.isConnected) return clearInterval(timer);
+    if (busy || document.hidden) return;
+    try {
+      const next = await call(`${base}/signin`);
+      if (next.ended) {
+        clearInterval(timer);
+        state = null;
+        return void (box.innerHTML = "");
+      }
+      if (JSON.stringify(next.capture) !== JSON.stringify(state)) {
+        state = next.capture;
+        paint();
+      }
+    } catch {}
+  }
+  async function act(action) {
+    busy = true;
+    paint();
+    try {
+      const out = await call(`${base}/capture`, { method: "POST", body: { action } });
+      if (action === "start") state = out;
+      else state = null;
+      busy = false;
+      paint();
+      if (action === "save") {
+        const note = capturedNote(out);
+        say(note);
+        toast?.(note);
+        onSaved?.();
+      }
+    } catch (err) {
+      busy = false;
+      paint();
+      say(err.message);
+    }
+  }
+  box.addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-cap]");
+    if (b && !b.disabled && !busy) act(b.dataset.cap);
+  });
+  paint();
+  timer = setInterval(poll, 2000);
 }

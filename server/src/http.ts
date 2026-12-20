@@ -21,8 +21,9 @@ import { requestOrigin, type Tokens } from "./tokens.ts";
 import { PLATFORMS, siteOfEntry, sitesOf, type Vault } from "./vault.ts";
 import type { SignIn } from "./signin.ts";
 import type { Accounts } from "./accounts.ts";
+import type { Capture } from "./capture.ts";
 
-type Ctx = { config: Config; core: Core; docker: DockerApi; desktop: Desktop; browser: BrowserApi; push: Push; tokens: Tokens; vault: Vault; signin: SignIn; accounts?: Accounts };
+type Ctx = { config: Config; core: Core; docker: DockerApi; desktop: Desktop; browser: BrowserApi; push: Push; tokens: Tokens; vault: Vault; signin: SignIn; accounts?: Accounts; capture?: Capture };
 
 const UI_DIR = resolve(fileURLToPath(new URL("../../ui", import.meta.url)));
 const NOVNC_DIR = resolve(fileURLToPath(new URL("../node_modules/@novnc/novnc", import.meta.url)));
@@ -89,7 +90,9 @@ export function createHttp(ctx: Ctx) {
   async function signInOffer(vm: string, owner: boolean) {
     const offer = await signin.suggest(vm);
     const entries = offer.entries.filter((e) => e.match);
-    return { entries, others: owner ? offer.entries.length - entries.length : 0, any: offer.entries.length > 0, host: offer.host, running: signin.running(vm), ended: false };
+    // canCapture: a sign-in typed in the live view can be saved, sealed for the approved devices.
+    const canCapture = !!ctx.capture && vault.devices().some((d) => d.status === "approved");
+    return { entries, others: owner ? offer.entries.length - entries.length : 0, any: offer.entries.length > 0, host: offer.host, running: signin.running(vm), capture: ctx.capture?.state(vm) ?? null, canCapture, ended: false };
   }
 
   function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -245,9 +248,14 @@ export function createHttp(ctx: Ctx) {
         if (h) await core.ensureRunning(h.vm);
       } else {
         const h = core.getHandoff(m[1]);
+        // Done with a sign-in being captured: it is saved before the desktop goes back to Claude.
+        let captured = null;
+        if (h && m[2] === "dismiss") await ctx.capture?.cancel(h.vm);
+        else if (h && ["pending", "active"].includes(h.status)) captured = (await ctx.capture?.finishFor(h.vm, admin)) ?? null;
         if (m[2] === "dismiss") core.dismissHandoff(m[1]);
         else core.finishHandoff(m[1], (await jsonBody(req)).note ?? null);
         if (h) await ctx.browser.clearPasswords(h.vm);
+        return send(res, 200, { ok: true, captured });
       }
       return send(res, 200, { ok: true });
     }
@@ -297,6 +305,31 @@ export function createHttp(ctx: Ctx) {
         b.username = b.password = undefined;
         return send(res, 200, row);
       }
+    }
+    // Capturing a sign-in (capture.ts): start watching while the owner signs in in the live view,
+    // then save what was typed (sealed for the approved devices) or cancel. For whoever holds the
+    // handoff, or the owner in a takeover; only the owner may replace a saved sign-in.
+    if ((m = path.match(/^\/(handoffs|vms)\/([\w-]+)\/capture$/)) && method === "POST") {
+      if (!ctx.capture) throw new HttpError(404, "not found");
+      let scope: { handoff: string } | { vm: string };
+      let vm: string;
+      if (m[1] === "handoffs") {
+        if (!admin && handoff?.id !== m[2]) throw new HttpError(401, "unauthorized");
+        const h = core.getHandoff(m[2]);
+        if (!h) throw new HttpError(404, "not found");
+        scope = { handoff: h.id };
+        vm = h.vm;
+      } else {
+        if (!admin) throw new HttpError(401, "unauthorized");
+        if (!core.getVm(m[2])) throw new HttpError(404, "no such desktop");
+        scope = { vm: m[2] };
+        vm = m[2];
+      }
+      const action = String((await jsonBody(req)).action ?? "");
+      if (action === "start") return send(res, 200, await ctx.capture.start(scope));
+      if (action === "cancel") return send(res, 200, (await ctx.capture.cancel(vm), { ok: true }));
+      if (action === "save") return send(res, 200, await ctx.capture.save(vm, admin));
+      throw new HttpError(400, "action: start, save or cancel");
     }
     // Filling a field by hand: one sign-in's username, password or both, typed where the owner's
     // cursor is (fill.ts). For whoever holds the handoff, or the owner in a takeover.
@@ -446,8 +479,10 @@ export function createHttp(ctx: Ctx) {
       if (!core.getVm(vm)) throw new HttpError(404, "no such desktop");
       if (action === "takeover") core.setController(vm, "human", "you");
       else if (action === "release") {
+        const captured = (await ctx.capture?.finishFor(vm, true)) ?? null;
         core.setController(vm, "agent", "you");
         await ctx.browser.clearPasswords(vm);
+        if (captured) return send(res, 200, { ok: true, captured });
       }
       else if (action === "delete") {
         await ctx.browser.disconnect(vm);

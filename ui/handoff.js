@@ -1,7 +1,7 @@
 // The page behind a handoff link: one desktop's live view with input, its sign-ins, and a Done button.
 import { mountViewer } from "/viewer.js";
 import { mountControls, toggleFull } from "/controls.js";
-import { mountSignIns } from "/vault.js";
+import { capturedNote, mountSignIns } from "/vault.js";
 const toast = (msg) => {
   const t = Object.assign(document.createElement("div"), { className: "toast", textContent: msg });
   document.body.append(t);
@@ -30,11 +30,14 @@ if (!res.ok) {
   done.hidden = false;
   done.onclick = async () => {
     done.disabled = true;
-    await fetch(`/api/handoffs/${encodeURIComponent(id)}/done`, {
+    const res = await fetch(`/api/handoffs/${encodeURIComponent(id)}/done`, {
       method: "POST",
       headers: { "x-tandesk": "1", "Content-Type": "application/json" },
       body: JSON.stringify({ note: document.getElementById("note")?.value || null }),
     });
+    // A sign-in being captured was saved on the way.
+    const captured = res.ok ? (await res.json().catch(() => ({}))).captured : null;
+    if (captured) toast(capturedNote(captured));
     over();
   };
   const signins = document.getElementById("signins");

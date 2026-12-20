@@ -111,7 +111,9 @@ don't fit. Under the live view a text box and the keys a phone lacks (Esc, Tab, 
 stay in reach; the rest is under **More**. For a site without built-in steps, Tandesk learns which fields and buttons to use
 the first time (with
 Claude if `ANTHROPIC_API_KEY` is set, which never sees a password or anything typed) and replays them
-after. Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#sign-in-vault).
+after. Signing in by hand instead? Tap **Capture sign-in** first: Tandesk notes the site, the fields and
+the password (sealed for your devices at once, never the 2FA code) and offers it as one tap next time.
+Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#sign-in-vault).
 
 <p align="center">
   <img src="docs/images/app-desktop.png" width="820" alt="The app in a computer's browser: the live desktop on the left; the sign-ins for the open site, the text box and keys on the right">

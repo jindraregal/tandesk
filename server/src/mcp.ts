@@ -13,6 +13,7 @@ import type { Locator, Page } from "playwright-core";
 import { HOME, type DockerApi, type RunAs } from "./docker.ts";
 import type { VmRow } from "./db.ts";
 import { CHOOSER_HOST, type Accounts } from "./accounts.ts";
+import type { SignIn } from "./signin.ts";
 
 export const INSTRUCTIONS = `Tandesk gives you durable, named Linux desktops ("virtual PCs") that keep running between conversations: \
 a full Xfce desktop with Chromium (persistent logins), a root-capable terminal, and files. Use them for anything you can't do \
@@ -36,7 +37,7 @@ browser_upload with its absolute path — never the native file dialog. Large fi
 - When you're done with a desktop, put it to sleep (vm_power sleep), or stop it if it won't be needed for days. Idle desktops \
 also fall asleep on their own (vm_auto_sleep); any tool call wakes them.`;
 
-type Ctx = { config: Config; core: Core; docker: DockerApi; desktop: Desktop; browser: BrowserApi; accounts?: Accounts };
+type Ctx = { config: Config; core: Core; docker: DockerApi; desktop: Desktop; browser: BrowserApi; accounts?: Accounts; signin?: SignIn };
 
 const text = (t: string): CallToolResult => ({ content: [{ type: "text", text: t }] });
 const json = (v: unknown): CallToolResult => text(JSON.stringify(v, null, 2));
@@ -656,7 +657,7 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
 
   tool(
     "request_human",
-    "Ask the user to take over the desktop: captchas, logins, 2FA, payment, anything you must not or cannot do. Returns a one-time link to show the user verbatim (it opens the live desktop); they also get a push notification. Then call wait_for_human. If the open tab is Google's account chooser (e.g. after 'Continue with Google') and one account is nearly always used for that service, Tandesk first picks it, and returns status signed_in without asking the user when that works.",
+    "Ask the user to take over the desktop: captchas, logins, 2FA, payment, anything you must not or cannot do. Returns a one-time link to show the user verbatim (it opens the live desktop); they also get a push notification. Then call wait_for_human. A sign-in saved in the user's vault for the open site is one tap for them there (saved_signin). If the open tab is Google's account chooser (e.g. after 'Continue with Google') and one account is nearly always used for that service, Tandesk first picks it, and returns status signed_in without asking the user when that works.",
     {
       ...vmArg,
       reason: z.string().describe("What the user should do, e.g. 'Sign in to Google' (they may do it from their vault in one tap) or 'Solve the captcha on the LinkedIn login page'"),
@@ -684,12 +685,20 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
           // Nothing to try: the user is asked as usual.
         }
       }
+      // A saved sign-in for the open site: the link offers it, so the user restores the session in one
+      // tap. Only its name is told; what it holds stays sealed for the user's devices.
+      let saved = "";
+      try {
+        saved = (await ctx.signin?.suggest(args.vm))?.entries.find((e) => e.match)?.label ?? "";
+      } catch {}
+      if (saved) note = [note, `Saved sign-in: ${saved}, one tap.`].filter(Boolean).join(" ");
       const h = await core.requestHuman(principal(), args.vm, args.reason, note);
       return json({
         handoff_id: h.id,
         link: h.link,
         ...(note ? { note } : {}),
-        tell_the_user: `Please open ${h.link} to ${args.reason.replace(/\.$/, "")}, then press "Done" there.`,
+        ...(saved ? { saved_signin: saved } : {}),
+        tell_the_user: `Please open ${h.link} to ${args.reason.replace(/\.$/, "")}${saved ? ` (your saved sign-in for ${saved} is one tap there)` : ""}, then press "Done" there.`,
         next: "Call wait_for_human with handoff_id.",
       });
     },

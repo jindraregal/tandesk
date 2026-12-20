@@ -100,6 +100,9 @@ CREATE TABLE IF NOT EXISTS account_entries (
   }
   const record = (service: string, identity: string, entry?: string) => identity.trim() && recordId(service, accountId(identity), entry);
 
+  /** The vault entries already tied to an account. */
+  const entriesOf = (account: string) => db.all<{ entry: string }>("SELECT entry FROM account_entries WHERE account = ?", account).map((r) => r.entry);
+
   type Row = { account: string; uses: number; last_used_at: number };
   const rowsFor = (service: string) => db.all<Row>("SELECT account, uses, last_used_at FROM account_uses WHERE service = ? ORDER BY uses DESC, last_used_at DESC", service);
 
@@ -197,7 +200,7 @@ CREATE TABLE IF NOT EXISTS account_entries (
     }
   }
 
-  return { accountId, record, recordId, usual, entryUses, watch, tryUsual };
+  return { accountId, record, recordId, entriesOf, usual, entryUses, watch, tryUsual };
 }
 
 export type Accounts = ReturnType<typeof createAccounts>;
