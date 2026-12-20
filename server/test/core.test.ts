@@ -263,3 +263,22 @@ test("look: validated, stored, and a running desktop is rebuilt with it around i
   await core.setLook("pc-look", { screen: "" }, "you");
   assert.deepEqual(created.at(-1), { screen: null, timezone: "Europe/Prague", language: "cs-CZ" }, "\"\" resets one field, the rest stay");
 });
+
+test("a handoff never expires; its link does, the signed-in app still opens it", async () => {
+  const config = loadConfig({ DATA_DIR: mkdtempSync(join(tmpdir(), "tandesk-hnd-")), ADMIN_PASSWORD: "x", PUBLIC_URL: "https://tandesk.test" });
+  const db = openDb(config.dataDir);
+  closers.push(() => db.raw.close());
+  const sent: any[] = [];
+  const docker = { image: { state: "ready" }, states: async () => new Map(), state: async () => "running", hostResources: async () => ({ cpus: 16, memoryBytes: 64 * 1024 ** 3 }), remove: async () => {}, homeKindFor: async () => "dir", create: async () => {}, exec: async () => ({ exitCode: 0, stdout: Buffer.from("ok"), stderr: Buffer.alloc(0) }) } as any;
+  const core = createCore(config, db, docker, { send: async (m: any) => void sent.push(m) } as any);
+  await core.createVm(owner, "pc-wait", "small");
+  const h = await core.requestHuman(owner, "pc-wait", "sign in");
+  assert.equal(sent.at(-1).handoff, h.id, "the push carries the handoff for its Continue/Cancel buttons");
+  db.run("UPDATE handoffs SET created_at = created_at - 86400000, expires_at = expires_at - 86400000 WHERE id = ?", h.id);
+  await core.sweep();
+  assert.equal(core.getHandoff(h.id)!.status, "pending", "a day later it still waits");
+  assert.equal(core.redeemHandoff(h.link.split("/h/")[1]), null, "the old link no longer opens it");
+  assert.ok(core.activateHandoff(h.id), "the app still does");
+  core.finishHandoff(h.id, null);
+  assert.equal((await core.waitHandoff(h.id, 0)).status, "done");
+});

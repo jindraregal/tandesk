@@ -91,7 +91,11 @@ Only the owner, from the app's list, can **dismiss** a request without doing it:
 working, a desktop a human had goes back to Claude, and `wait_for_human` returns `dismissed`.
 
 The push notification never carries the token. It deep-links into the signed-in app
-(`/#/vm/<name>?handoff=<id>`).
+(`/#/vm/<name>?handoff=<id>`), and has **Continue** (done) and **Cancel** (dismiss) buttons that
+the service worker posts with the app's own cookie; without one it opens the app instead.
+
+The request itself never expires, only its link: Claude's task stays paused in `wait_for_human`
+until the owner presses Continue, Done or Cancel.
 
 Known trade-offs: the model sees the link it shows you. A model that opened it itself would burn the
 single use, and you'd see "already used". So would a chat app that fetches links to preview them.

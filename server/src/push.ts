@@ -4,7 +4,8 @@ import type { Config } from "./config.ts";
 import { UserError } from "./core.ts";
 import type { Db } from "./db.ts";
 
-export type PushMessage = { title: string; body: string; url: string; tag?: string };
+/** handoff: the notification gets Continue and Cancel buttons that finish or dismiss it. */
+export type PushMessage = { title: string; body: string; url: string; tag?: string; handoff?: string };
 
 export function createPush(config: Config, db: Db) {
   if (!config.secrets.vapidPublicKey || !config.secrets.vapidPrivateKey) {

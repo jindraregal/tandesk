@@ -811,7 +811,9 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
     log(name, principal.label, "asked for a human", reason);
     changed("handoffs");
     // The push goes to the signed-in app, not the token link.
-    await push.send({ title: `${name} needs you`, body: `${reason.slice(0, 180)}${note ? `\n${note.slice(0, 160)}` : ""}`, url: `/#/vm/${name}?handoff=${id}`, tag: id });
+    // Continue (done) and Cancel act from the notification itself, so the owner can resume Claude's
+    // task after signing in without opening the app again.
+    await push.send({ title: `${name} needs you`, body: `${reason.slice(0, 180)}${note ? `\n${note.slice(0, 160)}` : ""}`, url: `/#/vm/${name}?handoff=${id}`, tag: id, handoff: id });
     return { id, link: `${config.publicUrl}/h/${token}` };
   }
 
@@ -905,8 +907,9 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
   async function sweep() {
     const t = now();
     const expired = db.run("UPDATE approvals SET status = 'expired' WHERE status = 'pending' AND created_at < ?", t - APPROVAL_TTL_MS);
-    const stale = db.run("UPDATE handoffs SET status = 'expired' WHERE status = 'pending' AND expires_at < ?", t);
-    if (Number(expired.changes) || Number(stale.changes)) changed("approvals");
+    // A handoff itself never expires: Claude's task stays paused until the owner presses Continue or
+    // Cancel. Only its link stops working after HANDOFF_LINK_TTL_MS; the signed-in app still opens it.
+    if (Number(expired.changes)) changed("approvals");
     // An approved key nobody collected in time is withdrawn, so neither its plaintext nor a live
     // key that no session holds stays in the database.
     for (const a of db.all<ApprovalRow>("SELECT * FROM approvals WHERE issued_key IS NOT NULL AND decided_at < ?", t - APPROVAL_TTL_MS)) {

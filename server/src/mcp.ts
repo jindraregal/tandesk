@@ -24,7 +24,8 @@ target elements with Playwright selectors like role=button[name="Sign in"], text
 - Prefer exec for anything a shell can do. Your shell user has no sudo: install packages with install_apps (apt, runs as root), \
 or call vm_request_root if a task truly needs root (the owner approves it; until then as_root is refused).
 - Never type passwords, 2FA codes or payment details yourself, and never try to solve captchas. Call request_human with a short \
-reason; it returns a link — show it to the user verbatim — and the user is also notified on their phone. Then call wait_for_human.
+reason; it returns a link — show it to the user verbatim — and the user is also notified on their phone. Then call wait_for_human \
+until they press Continue or Cancel; the request never expires.
 - While a human has taken over, screen and browser tools are paused (you can't see what they type). Wait, then continue.
 - Files: your home is /home/tandesk; tools return absolute paths, use them. Put files meant for the user or the browser in \
 ~/Shared (the user sees it in the app; browser downloads land in ~/Shared/Downloads). To upload a file to a website, use \
@@ -612,7 +613,7 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
 
   tool(
     "wait_for_human",
-    "Wait (up to wait_seconds) for the user to finish a handoff. Returns status (pending/active/done/dismissed/expired) and any note they left. Call again while it's still pending or active.",
+    "Wait (up to wait_seconds) for the user to finish a handoff. Returns status (pending/active/done/dismissed) and any note they left. A handoff never expires: your task is paused, not failed, until the user presses Continue or Cancel, so keep calling while it's pending or active, however long it takes.",
     { handoff_id: z.string(), wait_seconds: z.number().min(0).max(50).optional() },
     async ({ handoff_id, wait_seconds }) => {
       const h = await core.waitHandoff(handoff_id, wait_seconds ?? 45);
@@ -623,7 +624,7 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
         next:
           h.status === "done" ? "The desktop is yours again. Take a screenshot/snapshot to see what changed."
           : h.status === "active" ? "The user is on it. Call wait_for_human again."
-          : h.status === "pending" ? "The user hasn't opened the link yet. Call wait_for_human again, or remind them."
+          : h.status === "pending" ? "The user hasn't opened it yet. Call wait_for_human again; the request doesn't expire."
           : h.status === "dismissed" ? "The user dismissed this request without doing it. Don't wait for it; ask again with request_human only if it's still needed."
           : "This handoff is over. Ask again with request_human if still needed.",
       });

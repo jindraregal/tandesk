@@ -1,5 +1,5 @@
 // Service worker: app-shell cache (so the PWA opens instantly) and push notifications.
-const CACHE = "tandesk-v20";
+const CACHE = "tandesk-v21";
 const SHELL = ["/", "/index.html", "/app.js", "/viewer.js", "/controls.js", "/icons.js", "/vault.js", "/vault-crypto.js", "/vault-import.js", "/handoff.js", "/style.css", "/icon.svg", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
@@ -36,20 +36,31 @@ self.addEventListener("push", (e) => {
       tag: msg.tag,
       icon: "/icon-192.png",
       badge: "/badge.png",
-      data: { url: msg.url },
+      data: { url: msg.url, handoff: msg.handoff },
       requireInteraction: true,
+      // A handoff: Claude's task waits until one of these is pressed (or Done in the app).
+      ...(msg.handoff ? { actions: [{ action: "done", title: "Continue" }, { action: "dismiss", title: "Cancel" }] } : {}),
     }),
   );
 });
 
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
-  const target = new URL(e.notification.data?.url ?? "/", location.origin).href;
-  e.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((wins) => {
-      const win = wins.find((w) => new URL(w.url).origin === location.origin);
-      if (win) return win.navigate(target).then((w) => w?.focus());
-      return self.clients.openWindow(target);
-    }),
-  );
+  const id = e.notification.data?.handoff;
+  if (id && (e.action === "done" || e.action === "dismiss")) {
+    // Signed in: the app's cookie goes along. Otherwise (or on any error) open the request in the app.
+    const post = fetch(`/api/handoffs/${encodeURIComponent(id)}/${e.action}`, { method: "POST", credentials: "same-origin", headers: { "x-tandesk": "1", "content-type": "application/json" }, body: "{}" });
+    e.waitUntil(post.then((r) => (r.ok ? null : openApp(e)), () => openApp(e)));
+    return;
+  }
+  e.waitUntil(openApp(e));
 });
+
+function openApp(e) {
+  const target = new URL(e.notification.data?.url ?? "/", location.origin).href;
+  return self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((wins) => {
+    const win = wins.find((w) => new URL(w.url).origin === location.origin);
+    if (win) return win.navigate(target).then((w) => w?.focus());
+    return self.clients.openWindow(target);
+  });
+}
