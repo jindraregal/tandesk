@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { SIZES, type Config } from "./config.ts";
 import { randomToken, sha256 } from "./crypto.ts";
 import type { ApprovalRow, Db, EgressRow, EventRow, HandoffRow, VmRow } from "./db.ts";
-import type { DockerApi, VmState } from "./docker.ts";
+import type { DockerApi, Look, VmState } from "./docker.ts";
 import type { Activity } from "./patching-rules.ts";
 import type { Push } from "./push.ts";
 
@@ -199,7 +199,7 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
       await checkBudget(name, vm.size);
       console.warn(`[core] ${name} had no container; recreating it`);
       const home = await docker.homeKindFor(name, vm.home);
-      await docker.create(name, vm.size, home);
+      await docker.create(name, vm.size, home, vm);
       db.run("UPDATE vms SET home = ? WHERE name = ?", home, name);
       await waitForDesktop(name);
       if (vm.proxy) await applyProxy(name, vm.proxy).then(() => verifyEgressSoon(name));
@@ -272,6 +272,7 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
       state: states.get(vm.name) ?? ("missing" as VmState),
       viewers: viewers.get(vm.name) ?? 0,
       autoSleep: autoSleepOf(vm),
+      look: { screen: vm.screen, timezone: vm.timezone, language: vm.language },
       egress: egressSeen.get(vm.name) ?? null,
     }));
   }
@@ -367,6 +368,32 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
     log(vm.name, actor, "resized", `${vm.size} → ${size}`);
     changed("vms");
     return { size, restart_needed: live && !!config.desktopRuntime };
+  }
+
+  /**
+   * Screen size, time zone and browser language, so a desktop can match where its IP is. They are
+   * fixed when the container is made, so a change rebuilds it around the kept /home.
+   */
+  async function setLook(name: string, look: Look, actor: string): Promise<Look> {
+    const vm = getVm(name);
+    if (!vm) throw new UserError(`No desktop "${name}".`);
+    const next = { screen: vm.screen, timezone: vm.timezone, language: vm.language };
+    for (const k of ["screen", "timezone", "language"] as const) if (look[k] !== undefined) next[k] = look[k] || null;
+    const s = next.screen?.match(/^(\d{3,4})x(\d{3,4})$/);
+    if (next.screen && !(s && +s[1] >= 800 && +s[1] <= 3840 && +s[2] >= 600 && +s[2] <= 2160)) throw new UserError("Screen must be WIDTHxHEIGHT, from 800x600 to 3840x2160.");
+    if (next.timezone && next.timezone !== "UTC" && !Intl.supportedValuesOf("timeZone").includes(next.timezone)) throw new UserError(`Unknown time zone "${next.timezone}"; use an IANA name like Europe/Prague.`);
+    if (next.language && !/^[a-z]{2,3}(-[A-Z]{2})?$/.test(next.language)) throw new UserError("Language must be a tag like cs-CZ or en-US.");
+    if (next.screen === vm.screen && next.timezone === vm.timezone && next.language === vm.language) return next;
+    db.run("UPDATE vms SET screen = ?, timezone = ?, language = ? WHERE name = ?", next.screen, next.timezone, next.language, vm.name);
+    log(vm.name, actor, "look", Object.entries(next).map(([k, v]) => `${k}=${v ?? "default"}`).join(" "));
+    const state = await docker.state(vm.name);
+    if (state !== "missing") {
+      if (state === "running" || state === "paused") await docker.stop(vm.name);
+      await docker.removeContainer(vm.name);
+      if (state !== "stopped") await ensureRunning(vm.name);
+    }
+    changed("vms");
+    return next;
   }
 
   async function power(name: string, action: PowerAction, actor: string) {
@@ -946,7 +973,7 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
   setInterval(() => sweep().catch((e) => console.warn("[sweep]", e)), 60_000).unref();
 
   return {
-    changes, getVm, displayName, renameVm, log, track, setAutoSleep, autoSleepOf, budget, createVm, listVms, power, resizeVm, deleteVm, applyProxy, checkEgress, ensureRunning, recordPackages, recordHomes, onBeforeStop, onWake, hold, activity, egressNames, listEgress, saveEgress, deleteEgress,
+    changes, getVm, displayName, renameVm, log, track, setAutoSleep, autoSleepOf, budget, createVm, listVms, power, resizeVm, setLook, deleteVm, applyProxy, checkEgress, ensureRunning, recordPackages, recordHomes, onBeforeStop, onWake, hold, activity, egressNames, listEgress, saveEgress, deleteEgress,
     listKeys, revokeKey, requestRoot, setRoot, hasSessionAccess, authorize, authorizeNoStart, assertAgentControl, activateHandoff, requestAccess, requestDelete, waitApproval, decideApproval, pendingApprovals,
     setController, holdScreen, requestHuman, redeemHandoff, getHandoff, finishHandoff, dismissHandoff, waitHandoff, activeHandoffs,
     viewerOpened, viewerClosed, events, sweep,

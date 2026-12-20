@@ -462,6 +462,11 @@ export function createHttp(ctx: Ctx) {
       core.setRoot(m[1], !!(await jsonBody(req)).on, "you");
       return send(res, 200, { ok: true });
     }
+    if ((m = path.match(/^\/vms\/([a-z0-9-]+)\/look$/)) && method === "POST") {
+      const b = await jsonBody(req);
+      const str = (v: unknown) => (v === undefined ? undefined : String(v ?? ""));
+      return send(res, 200, await core.setLook(m[1], { screen: str(b.screen), timezone: str(b.timezone), language: str(b.language) }, "you"));
+    }
     if ((m = path.match(/^\/vms\/([a-z0-9-]+)\/size$/)) && method === "POST") {
       return send(res, 200, await core.resizeVm(m[1], String((await jsonBody(req)).size ?? ""), "you"));
     }

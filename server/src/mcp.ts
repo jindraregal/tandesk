@@ -190,6 +190,17 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
   );
 
   tool(
+    "vm_look",
+    "Screen size, time zone and browser language of a desktop, e.g. so the browser matches where its proxy's IP is (Europe/Prague, cs-CZ). Leave a field out to keep it, \"\" for the default (1280x800, UTC, en-US). A change restarts the desktop: files and saved logins stay, open tabs reopen only if the browser restores them.",
+    { ...vmArg, screen: z.string().optional(), timezone: z.string().optional(), language: z.string().optional() },
+    async (args) => {
+      const p = principal();
+      args.vm = (await core.authorizeNoStart(p, args.vm, args.key)).name;
+      return json({ vm: args.vm, ...(await core.setLook(args.vm, { screen: args.screen, timezone: args.timezone, language: args.language }, p.label)) });
+    },
+  );
+
+  tool(
     "vm_auto_sleep",
     "Set how many idle minutes before a desktop falls asleep on its own (0 = never, and never idle-stopped; omit minutes for the server default). Running tool calls, file transfers, network traffic or CPU work keep it awake.",
     { ...vmArg, minutes: z.number().int().min(0).max(10080).optional() },

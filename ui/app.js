@@ -423,6 +423,9 @@ function renderManage(el, vm) {
       <div class="small muted">Sleep freezes the desktop instantly with everything open (memory stays reserved). Stop frees memory. Claude wakes or starts it on its next action.</div>
       <label class="small muted" for="vm-size">Size</label>
       <select id="vm-size">${Object.entries({ small: "Small · 2 GB, 1 CPU", medium: "Medium · 4 GB, 2 CPU", large: "Large · 8 GB, 4 CPU" }).map(([k, l]) => `<option value="${k}" ${k === vm.size ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <label class="small muted" for="look-tz">Time zone, browser language, screen</label>
+      <div class="row" style="gap:6px"><input id="look-tz" placeholder="UTC" value="${esc(vm.look?.timezone ?? "")}"><input id="look-lang" placeholder="en-US" value="${esc(vm.look?.language ?? "")}"><input id="look-screen" placeholder="1280x800" value="${esc(vm.look?.screen ?? "")}"><button id="look-save">Save</button></div>
+      <div class="small muted">Match where the desktop's IP is, e.g. Europe/Prague, cs-CZ, 1920x1080. Saving restarts the desktop; files and saved logins stay.</div>
       <label class="small muted" for="auto-sleep">Auto-sleep when idle</label>
       <select id="auto-sleep">${[[0, "Never"], [5, "After 5 min"], [15, "After 15 min"], [30, "After 30 min"], [60, "After 1 hour"], [240, "After 4 hours"]].concat([0, 5, 15, 30, 60, 240].includes(vm.autoSleep) ? [] : [[vm.autoSleep, `After ${vm.autoSleep} min`]]).map(([m, l]) => `<option value="${m}" ${m === vm.autoSleep ? "selected" : ""}>${l}</option>`).join("")}</select>
       <div class="small muted">Idle = no Claude action, no open viewer, no file transfer and no real network or CPU work (downloads and renders keep it awake).</div>
@@ -452,6 +455,12 @@ function renderManage(el, vm) {
     route();
   }));
   el.querySelector("#root-on").addEventListener("change", action(async (e) => (await api(`/vms/${vm.name}/root`, { method: "POST", body: { on: e.target.checked } }), toast(e.target.checked ? "Root on" : "Root off"))));
+  el.querySelector("#look-save").addEventListener("click", action(async () => {
+    const v = (id) => el.querySelector(id).value.trim();
+    await api(`/vms/${vm.name}/look`, { method: "POST", body: { timezone: v("#look-tz"), language: v("#look-lang"), screen: v("#look-screen") } });
+    toast("Saved; the desktop restarted");
+    route();
+  }));
   el.querySelector("#vm-size").addEventListener("change", action(async (e) => {
     const r = await api(`/vms/${vm.name}/size`, { method: "POST", body: { size: e.target.value } });
     toast(r.restart_needed ? "Resized; restart the desktop to give it the new memory" : "Resized");

@@ -272,6 +272,11 @@ Limits:
   center passes, and between checks (five minutes, or a start or wake) a fault can go unseen;
   strict closes the fallback, the usual way out past the proxy, for good.
 
+`vm_look` (or Manage in the app) sets a desktop's time zone, browser language and screen size, so
+a browser behind a home proxy reports the zone and language that go with its IP. They are ordinary
+settings, put in the container's environment when it is made (a change rebuilds it around the kept
+/home); nothing masks the operating system, the GPU, fonts or the user agent.
+
 ## Resource limits
 
 - **CPU and memory.** Each desktop has hard Docker limits for its size (small 1 CPU / 2 GB, medium 2 / 4,

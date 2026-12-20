@@ -232,3 +232,34 @@ test("a desktop is resized in place; growing a running one must fit the budget",
   await core.resizeVm("pc-two", "large", "you"); // stopped: no budget check now, start checks it
   assert.equal(core.getVm("pc-two")!.size, "large");
 });
+
+test("look: validated, stored, and a running desktop is rebuilt with it around its /home", async () => {
+  const config = loadConfig({ DATA_DIR: mkdtempSync(join(tmpdir(), "tandesk-look-")), ADMIN_PASSWORD: "x", PUBLIC_URL: "https://tandesk.test" });
+  const db = openDb(config.dataDir);
+  closers.push(() => db.raw.close());
+  const created: any[] = [];
+  let state = "running";
+  const docker = {
+    image: { state: "ready" },
+    states: async () => new Map([["pc-look", state]]),
+    state: async () => state,
+    hostResources: async () => ({ cpus: 16, memoryBytes: 64 * 1024 ** 3 }),
+    remove: async () => {},
+    homeKindFor: async () => "dir",
+    create: async (_vm: string, _size: string, _home: string, look: any = {}) => { created.push({ screen: look.screen, timezone: look.timezone, language: look.language }); state = "running"; },
+    stop: async () => void (state = "stopped"),
+    removeContainer: async () => void (state = "missing"),
+    exec: async () => ({ exitCode: 0, stdout: Buffer.from("ok"), stderr: Buffer.alloc(0) }),
+  } as any;
+  const core = createCore(config, db, docker, createPush(config, db));
+  await core.createVm(owner, "pc-look", "small");
+  await assert.rejects(core.setLook("pc-look", { timezone: "Mars/Olympus" }, "you"), /time zone/);
+  await assert.rejects(core.setLook("pc-look", { screen: "99999x1" }, "you"), /Screen/);
+  await assert.rejects(core.setLook("pc-look", { language: "cs CZ; rm -rf" }, "you"), /Language/);
+  assert.equal(created.length, 1, "nothing rebuilt when refused");
+  await core.setLook("pc-look", { timezone: "Europe/Prague", language: "cs-CZ", screen: "1920x1080" }, "you");
+  assert.deepEqual(created.at(-1), { screen: "1920x1080", timezone: "Europe/Prague", language: "cs-CZ" });
+  assert.equal(state, "running");
+  await core.setLook("pc-look", { screen: "" }, "you");
+  assert.deepEqual(created.at(-1), { screen: null, timezone: "Europe/Prague", language: "cs-CZ" }, "\"\" resets one field, the rest stay");
+});

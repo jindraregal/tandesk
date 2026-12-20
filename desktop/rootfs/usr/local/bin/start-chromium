@@ -3,6 +3,13 @@
 PROFILE="$HOME/.config/tandesk-chromium"
 mkdir -p "$PROFILE"
 rm -f "$PROFILE"/Singleton*
+# The desktop's language (TANDESK_LANG, e.g. cs-CZ) for the UI and Accept-Language; TZ comes from
+# the container. Linux Chromium takes its UI language from LANGUAGE, not --lang.
+LANG_FLAGS=""
+if [ -n "$TANDESK_LANG" ]; then
+  export LANGUAGE="$(echo "$TANDESK_LANG" | tr - _)"
+  LANG_FLAGS="--lang=$TANDESK_LANG --accept-lang=$TANDESK_LANG,${TANDESK_LANG%%-*}"
+fi
 for _ in $(seq 1 50); do xdpyinfo -display :1 >/dev/null 2>&1 && break; sleep 0.2; done
 # --no-sandbox: Docker's default seccomp profile blocks the namespaces Chromium's
 # sandbox needs; the container is the sandbox. --test-type hides the warning bar.
@@ -12,4 +19,4 @@ exec /usr/bin/chromium \
   --proxy-server=http://127.0.0.1:3128 --proxy-bypass-list='<-loopback>' \
   --no-sandbox --test-type --no-first-run --no-default-browser-check \
   --disable-dev-shm-usage --password-store=basic --start-maximized \
-  --disable-features=Translate,MediaRouter "$@"
+  --disable-features=Translate,MediaRouter $LANG_FLAGS "$@"

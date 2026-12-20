@@ -9,6 +9,9 @@ import { parseUpgradable, shortId, staleImage } from "./patching-rules.ts";
 import { dirEntries, tar } from "./tar.ts";
 
 /** Claude's shell user and home. The screen and Chromium belong to `desk`. */
+/** How the desktop presents itself: screen size, time zone and the browser's language (unset: 1280x800, UTC, en-US). */
+export type Look = { screen?: string | null; timezone?: string | null; language?: string | null };
+
 export const HOME = "/home/tandesk";
 
 /** Who a command runs as: Claude's shell, the screen owner, or root. */
@@ -425,7 +428,7 @@ for p in "$mnt" "$img" "$dir"; do if [ -e "$p" ]; then echo "still there: $p"; e
    * machine with the state copied over): /home lives outside the container, so it comes back with
    * the files and logins; the caller reinstalls recorded packages.
    */
-  async function create(vm: string, size: string, home: HomeKind) {
+  async function create(vm: string, size: string, home: HomeKind, look: Look = {}) {
     const tag = await ensureImage();
     await ensureNetwork();
     await ensureHome(vm, home, tag);
@@ -440,7 +443,7 @@ for p in "$mnt" "$img" "$dir"; do if [ -e "$p" ]; then echo "still there: $p"; e
       Image: tag,
       Hostname: vm,
       Labels: { [LABEL]: vm },
-      Env: ["SCREEN=1280x800"],
+      Env: [`SCREEN=${look.screen ?? "1280x800"}`, ...(look.timezone ? [`TZ=${look.timezone}`] : []), ...(look.language ? [`TANDESK_LANG=${look.language}`] : [])],
       HostConfig: {
         // NET_ADMIN lets the desktop's own root set its firewall at boot (Claude's user has no root).
         CapAdd: ["NET_ADMIN"],

@@ -4,6 +4,8 @@
 if grep -q '^nameserver 127.0.0.11' /etc/resolv.conf && ! timeout 3 getent hosts example.com >/dev/null 2>&1; then
   printf 'nameserver %s\n' 1.1.1.1 8.8.8.8 > /etc/resolv.conf
 fi
+# The desktop's time zone (TZ, set by the control plane) for everything, not only Chromium.
+if [ -n "$TZ" ] && [ -f "/usr/share/zoneinfo/$TZ" ]; then ln -sf "/usr/share/zoneinfo/$TZ" /etc/localtime; fi
 umask 077
 if [ ! -s /home/desk/.Xauthority ]; then
   su desk -c "touch ~/.Xauthority && xauth -q add :1 . $(mcookie)"
