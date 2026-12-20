@@ -103,10 +103,12 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
       name: z.string().describe("Short slug, e.g. 'research' or 'invoices' (a-z, 0-9, '-')"),
       size: z.enum(Object.keys(SIZES) as [string, ...string[]]).optional().describe(`${Object.entries(SIZES).map(([k, s]) => `${k}=${s.memoryMb / 1024}GB/${s.cpus}CPU`).join(", ")}; default ${config.defaultSize}`),
       proxy: z.string().optional().describe("Name of a configured egress proxy (see vm_list)"),
+      strict: z.boolean().optional().describe("With a proxy: true (default) keeps the desktop offline while the proxy is down; false lets a route with falls_back_to_direct go direct"),
     },
-    async ({ name, size, proxy }) => {
-      const { vm, key } = await core.createVm(principal(), name, size, proxy);
-      return json({ created: vm.name, key, size: vm.size, proxy: vm.proxy, watch: uiUrl(vm.name), note: "Save the key; pass key= when you come back to this desktop from another conversation." });
+    async ({ name, size, proxy, strict }) => {
+      const { vm, key } = await core.createVm(principal(), name, size, proxy, strict ?? true);
+      const egress = vm.proxy ? await core.checkEgress(vm.name) : null;
+      return json({ created: vm.name, key, size: vm.size, proxy: vm.proxy, strict: !!vm.proxy_strict, egress, watch: uiUrl(vm.name), note: "Save the key; pass key= when you come back to this desktop from another conversation." });
     },
     { openWorldHint: true },
   );
@@ -124,6 +126,7 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
           state: v.state === "paused" ? "asleep" : v.state,
           size: v.size,
           proxy: v.proxy,
+          ...(v.proxy ? { strict: !!v.proxy_strict, egress: v.egress } : {}),
           driving: v.controller === "human" ? "human" : "agent",
           root: !!v.root,
           created_by: v.created_by,
@@ -226,13 +229,15 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
 
   tool(
     "vm_set_proxy",
-    "Route the desktop's browser and terminal traffic through a configured egress proxy (e.g. a residential proxy), or 'none' for direct. Routes with falls_back_to_direct go direct while their proxy is down. Takes effect immediately; open tabs keep working.",
-    { ...vmArg, proxy: z.string().describe("Proxy name from vm_list, or 'none'") },
+    "Route the desktop's browser and terminal traffic through a configured egress proxy (e.g. a residential proxy), or 'none' for direct. A strict desktop goes offline while its proxy is down and is blocked if its public IP turns out to be the server's own; otherwise routes with falls_back_to_direct go direct meanwhile. Takes effect immediately; open tabs keep working. Returns the public IP the desktop now uses.",
+    { ...vmArg, proxy: z.string().describe("Proxy name from vm_list, or 'none'"), strict: z.boolean().optional().describe("Fail closed (see above); omit to keep the current setting") },
     async (args) => {
       await use(args, "proxy", args.proxy);
-      await core.applyProxy(args.vm, args.proxy === "none" ? null : args.proxy);
-      const ip = await docker.exec(args.vm, ["bash", "-lc", "curl -s -m 15 https://api.ipify.org || true"]);
-      return json({ vm: args.vm, proxy: args.proxy, public_ip: ip.stdout.toString().trim() || "unknown (check failed)" });
+      await core.applyProxy(args.vm, args.proxy === "none" ? null : args.proxy, args.strict);
+      const vm = core.getVm(args.vm)!;
+      const egress = vm.proxy ? await core.checkEgress(vm.name) : null;
+      const ip = egress ? null : await docker.exec(args.vm, ["bash", "-lc", "curl -s -m 15 https://api.ipify.org || true"]);
+      return json({ vm: args.vm, proxy: args.proxy, strict: !!vm.proxy_strict, ...(egress ?? { public_ip: ip!.stdout.toString().trim() || "unknown (check failed)" }) });
     },
   );
 

@@ -252,12 +252,25 @@ upstream down for a minute and retries the same request directly, so a desktop k
 (with the server's IP) while, say, a home proxy is offline. The firewall stays strict either way:
 the direct leg is gost's own.
 
+A desktop can be **strict** (`vm_set_proxy strict`, Manage → "Only through the proxy"; the default
+for one created with a proxy): its gost never gets the route's fallback, so while the proxy is down
+nothing leaves. Every start, restart and wake writes the route again and then asks an IP echo
+(`api.ipify.org`) through the desktop's own proxy which address it leaves from; a strict desktop
+is asked again every five minutes. Leaving from the server's own public IP (the control plane asks
+the same echo) means the proxy was bypassed: on a strict desktop gost is stopped, so with the
+firewall nothing leaves, the owner gets a push and the activity log says why. The next check sets
+the route again and lifts the block once the IP is right. A strict desktop whose proxy does not
+answer is offline, and that is notified too. Without strict, going direct is only logged.
+
 Limits:
 
 - With no proxy set, apps that ignore proxy settings go direct. With one set, the firewall lets
   only gost leave, so they fail instead. If IPv6 is up in the desktop and can't be filtered, the
   switch to a proxy is refused.
 - Someone with a root shell in the desktop can read the upstream credentials.
+- The check only knows the server's own IP. An upstream that itself leaves from another data
+  center passes, and between checks (five minutes, or a start or wake) a fault can go unseen;
+  strict closes the fallback, the usual way out past the proxy, for good.
 
 ## Resource limits
 

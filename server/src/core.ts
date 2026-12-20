@@ -29,7 +29,15 @@ const HUMAN_IDLE_RELEASE_MS = 15 * 60_000;
 const BUSY_NET_BYTES = 1024 * 1024;
 const BUSY_CPU_CORES = 0.5;
 
-export function createCore(config: Config, db: Db, docker: DockerApi, push: Push) {
+/** Asks a public echo service which IPv4 address a request comes from. */
+const IP_ECHO = "https://api.ipify.org";
+/** How often desktops with a strict proxy have their public IP checked while running. */
+const EGRESS_CHECK_MS = 5 * 60_000;
+
+export type EgressStatus = { status: "ok" | "down" | "direct" | "blocked"; public_ip: string; checked_at: number };
+
+/** `serverIp`: the control plane's own public IP (tests stub it); "" when unknown. */
+export function createCore(config: Config, db: Db, docker: DockerApi, push: Push, opts: { serverIp?: () => Promise<string> } = {}) {
   const changes = new EventEmitter().setMaxListeners(0);
   const changed = (what: string) => changes.emit("change", what);
   /** Keys an MCP session already holds, so it needn't repeat them on every call. */
@@ -44,6 +52,8 @@ export function createCore(config: Config, db: Db, docker: DockerApi, push: Push
   const lastWork = new Map<string, number>();
   /** Desktops that could not be put to sleep; auto-sleep stops trying them. */
   const sleepFailed = new Set<string>();
+  /** The last public-IP check of each desktop with a proxy. */
+  const egressSeen = new Map<string, EgressStatus>();
 
   const now = () => Date.now();
   /** Look a desktop up by its id or its current (renamed) display name. */
@@ -69,7 +79,8 @@ export function createCore(config: Config, db: Db, docker: DockerApi, push: Push
 
   // ---- desktops -----------------------------------------------------------
 
-  async function createVm(principal: Principal, name: string, size = config.defaultSize, proxy?: string) {
+  /** A new desktop with a proxy is strict unless asked otherwise: it never goes out past it. */
+  async function createVm(principal: Principal, name: string, size = config.defaultSize, proxy?: string, strict = true) {
     if (!VM_NAME.test(name)) throw new UserError("Name must be 3-32 chars of a-z, 0-9 and '-', starting with a letter.");
     if (!SIZES[size]) throw new UserError(`Size must be one of: ${Object.keys(SIZES).join(", ")}.`);
     if (proxy && !egress(proxy)) throw new UserError(`Unknown proxy "${proxy}". Available: ${egressNames().join(", ") || "none configured"}.`);
@@ -95,7 +106,7 @@ export function createCore(config: Config, db: Db, docker: DockerApi, push: Push
       db.run("UPDATE vms SET home = ? WHERE name = ?", home, name);
       await docker.create(name, size, home);
       await waitForDesktop(name);
-      if (proxy) await applyProxy(name, proxy);
+      if (proxy) await applyProxy(name, proxy, strict);
     } catch (err) {
       db.run("DELETE FROM vms WHERE name = ?", name);
       await docker.remove(name).catch(() => {});
@@ -103,7 +114,7 @@ export function createCore(config: Config, db: Db, docker: DockerApi, push: Push
     }
     const key = issueKey(name, principal.label);
     rememberKey(principal, name, key);
-    log(name, principal.label, "created", `size=${size}${proxy ? ` proxy=${proxy}` : ""}`);
+    log(name, principal.label, "created", `size=${size}${proxy ? ` proxy=${proxy}${strict ? " (strict)" : ""}` : ""}`);
     changed("vms");
     return { vm: getVm(name)!, key };
   }
@@ -191,7 +202,7 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
       await docker.create(name, vm.size, home);
       db.run("UPDATE vms SET home = ? WHERE name = ?", home, name);
       await waitForDesktop(name);
-      if (vm.proxy) await applyProxy(name, vm.proxy);
+      if (vm.proxy) await applyProxy(name, vm.proxy).then(() => verifyEgressSoon(name));
       const missing = await reinstallPackages(name);
       log(name, "tandesk", "recreated", `${why}; /home kept${missing ? `, could not reinstall: ${missing}` : ""}`);
       changed("vms");
@@ -200,6 +211,10 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
       await docker.unpause(name);
       changed("vms");
       afterWake(name);
+      // Set the route again after a sleep too: a proxy that was down while it slept must not have
+      // left it on the fallback, and the check after it catches one that still leads out directly.
+      const vm = getVm(name);
+      if (vm?.proxy) await applyProxy(name, vm.proxy).then(() => verifyEgressSoon(name), (e) => console.warn(`[egress] ${name}:`, e.message));
     }
     if (state === "stopped") {
       const vm = getVm(name);
@@ -207,7 +222,7 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
       await docker.start(name);
       await waitForDesktop(name);
       // The route may have been edited while the desktop was off.
-      if (vm?.proxy) await applyProxy(name, vm.proxy);
+      if (vm?.proxy) await applyProxy(name, vm.proxy).then(() => verifyEgressSoon(name));
       changed("vms");
     }
     await repair(name);
@@ -257,6 +272,7 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
       state: states.get(vm.name) ?? ("missing" as VmState),
       viewers: viewers.get(vm.name) ?? 0,
       autoSleep: autoSleepOf(vm),
+      egress: egressSeen.get(vm.name) ?? null,
     }));
   }
 
@@ -340,6 +356,8 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
       if (state === "running") await beforeStop(name);
       await docker.restart(name);
       await waitForDesktop(name);
+      const vm = getVm(name);
+      if (vm?.proxy) await applyProxy(name, vm.proxy).then(() => verifyEgressSoon(name));
     }
     log(name, actor, action);
     changed("vms");
@@ -421,15 +439,87 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
    * Upstream credentials go into a root-only gost config (never argv, where `ps` shows them),
    * and with a proxy on, the desktop's firewall lets only gost leave the box.
    */
-  async function applyProxy(name: string, proxy: string | null) {
+  async function applyProxy(name: string, proxy: string | null, strict?: boolean) {
     const route = proxy ? egress(proxy) : undefined;
     if (proxy && !route) throw new UserError(`Unknown proxy "${proxy}".`);
-    await docker.putFile(name, "/etc/tandesk/gost.json", Buffer.from(gostConfig(route?.url, !!route?.fallback)), 0o600, "root");
+    if (!proxy && strict) throw new UserError("Strict needs a proxy: with none, the desktop would have no way out.");
+    // Unchanged when not given; off with no proxy.
+    const failClosed = !!proxy && (strict ?? !!getVm(name)?.proxy_strict);
+    // A strict desktop never takes the route's fallback: while the proxy is down, nothing leaves.
+    await docker.putFile(name, "/etc/tandesk/gost.json", Buffer.from(gostConfig(route?.url, !!route?.fallback && !failClosed)), 0o600, "root");
     // Strict even with a fallback: the direct leg is gost's own, never an app going around it.
     const r = await docker.exec(name, ["/usr/local/bin/tandesk-proxy-reload", route ? "strict" : "open"], { as: "root" });
     if (r.exitCode !== 0) throw new Error(`proxy switch failed: ${r.stderr.toString() || r.stdout.toString()}`);
-    db.run("UPDATE vms SET proxy = ? WHERE name = ?", proxy, name);
+    db.run("UPDATE vms SET proxy = ?, proxy_strict = ? WHERE name = ?", proxy, failClosed ? 1 : 0, name);
+    if (!proxy) egressSeen.delete(name);
     changed("vms");
+  }
+
+  let serverIpCache = { ip: "", at: 0 };
+  async function serverIp(): Promise<string> {
+    if (opts.serverIp) return opts.serverIp();
+    if (serverIpCache.ip && now() - serverIpCache.at < 10 * 60_000) return serverIpCache.ip;
+    const ip = await fetch(IP_ECHO, { signal: AbortSignal.timeout(10_000) }).then((r) => (r.ok ? r.text() : ""), () => "");
+    if (isIp(ip.trim())) serverIpCache = { ip: ip.trim(), at: now() };
+    return serverIpCache.ip;
+  }
+
+  /**
+   * Which public IP the desktop's traffic leaves from, asked through its own proxy. Leaving from
+   * the server's own IP means it went around the proxy: a fallback (logged), or on a strict
+   * desktop a fault, so its proxy is stopped (nothing leaves) and the owner is notified. A strict
+   * desktop whose proxy is down is offline; that is notified too. Changes only are logged.
+   */
+  async function checkEgress(name: string): Promise<EgressStatus | null> {
+    const vm = getVm(name);
+    if (!vm?.proxy) return (egressSeen.delete(name), null);
+    const r = await docker.exec(name, ["curl", "-s", "-m", "15", "--proxy", "http://127.0.0.1:3128", IP_ECHO], { as: "desk", timeoutSeconds: 25 }).catch(() => null);
+    const out = r?.exitCode === 0 ? r.stdout.toString().trim() : "";
+    const ip = isIp(out) ? out : "";
+    const own = ip ? await serverIp() : "";
+    const strict = !!vm.proxy_strict;
+    let status: EgressStatus["status"] = !ip ? "down" : ip === own ? "direct" : "ok";
+    if (status === "direct" && strict) {
+      // Stop the local proxy: the firewall lets nothing else out, so the desktop goes offline.
+      await docker.exec(name, ["supervisorctl", "stop", "gost"], { as: "root" }).catch(() => null);
+      status = "blocked";
+    }
+    const prev = egressSeen.get(name)?.status;
+    const seen = { status, public_ip: ip, checked_at: now() };
+    egressSeen.set(name, seen);
+    if (status !== prev) {
+      const shown = displayName(vm);
+      const detail = {
+        ok: `via ${vm.proxy}, public IP ${ip}`,
+        down: `${vm.proxy} does not answer${strict ? "; strict, so the desktop is offline until it does" : ""}`,
+        direct: `${vm.proxy} is down, the fallback goes out directly from the server's IP ${ip}`,
+        blocked: `traffic left from the server's own IP ${ip} instead of through ${vm.proxy}; the proxy is stopped, the desktop is offline until a check passes`,
+      }[status];
+      log(name, "tandesk", `egress ${status}`, detail, false);
+      if (strict && (status === "blocked" || status === "down")) {
+        await push.send({ title: `${shown}: offline, ${vm.proxy} ${status === "down" ? "is down" : "was bypassed"}`, body: detail, url: `/#/vm/${name}`, tag: `egress-${name}` }).catch(() => {});
+      }
+      changed("vms");
+    }
+    return seen;
+  }
+  /** After a start, restart or wake: check in the background, the desktop is usable meanwhile. */
+  const verifyEgressSoon = (name: string) => void checkEgress(name).catch((e) => console.warn(`[egress] ${name}:`, e?.message ?? e));
+  /** Strict desktops are checked every few minutes; a blocked one gets its proxy back to try again. */
+  async function sweepEgress(t: number) {
+    const strict = db.all<VmRow>("SELECT * FROM vms WHERE proxy IS NOT NULL AND proxy_strict = 1");
+    if (!strict.length) return;
+    const states = await docker.states().catch(() => new Map());
+    for (const vm of strict) {
+      if (states.get(vm.name) !== "running") continue;
+      const seen = egressSeen.get(vm.name);
+      if (seen && t - seen.checked_at < EGRESS_CHECK_MS) continue;
+      if (seen?.status === "blocked") {
+        // Re-applying restarts gost, so the check sees the route as it is now; it stops gost again if not.
+        await applyProxy(vm.name, vm.proxy).catch((e) => console.warn(`[egress] ${vm.name}:`, e.message));
+      }
+      await checkEgress(vm.name).catch((e) => console.warn(`[egress] ${vm.name}:`, e?.message ?? e));
+    }
   }
 
   // ---- egress routes --------------------------------------------------------
@@ -786,6 +876,7 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
       }
     }
     await autoSleep(t);
+    await sweepEgress(t);
   }
 
   /**
@@ -827,7 +918,7 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
   setInterval(() => sweep().catch((e) => console.warn("[sweep]", e)), 60_000).unref();
 
   return {
-    changes, getVm, displayName, renameVm, log, track, setAutoSleep, autoSleepOf, budget, createVm, listVms, power, deleteVm, applyProxy, ensureRunning, recordPackages, recordHomes, onBeforeStop, onWake, hold, activity, egressNames, listEgress, saveEgress, deleteEgress,
+    changes, getVm, displayName, renameVm, log, track, setAutoSleep, autoSleepOf, budget, createVm, listVms, power, deleteVm, applyProxy, checkEgress, ensureRunning, recordPackages, recordHomes, onBeforeStop, onWake, hold, activity, egressNames, listEgress, saveEgress, deleteEgress,
     listKeys, revokeKey, requestRoot, setRoot, hasSessionAccess, authorize, authorizeNoStart, assertAgentControl, activateHandoff, requestAccess, requestDelete, waitApproval, decideApproval, pendingApprovals,
     setController, holdScreen, requestHuman, redeemHandoff, getHandoff, finishHandoff, dismissHandoff, waitHandoff, activeHandoffs,
     viewerOpened, viewerClosed, events, sweep,
@@ -835,6 +926,8 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
 }
 
 export type Core = ReturnType<typeof createCore>;
+
+const isIp = (s: string) => /^(\d{1,3}\.){3}\d{1,3}$/.test(s) || /^[0-9a-f:]{2,39}$/i.test(s) && s.includes(":");
 
 /**
  * gost v3 config: a local HTTP proxy on 127.0.0.1:3128, chained to the upstream when there is one.

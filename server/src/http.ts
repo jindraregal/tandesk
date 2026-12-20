@@ -463,11 +463,11 @@ export function createHttp(ctx: Ctx) {
       return send(res, 200, { ok: true });
     }
     if ((m = path.match(/^\/vms\/([a-z0-9-]+)\/proxy$/)) && method === "POST") {
-      const { proxy } = await jsonBody(req);
+      const { proxy, strict } = await jsonBody(req);
       await core.ensureRunning(m[1]);
-      await core.applyProxy(m[1], proxy || null);
-      core.log(m[1], "you", "proxy", proxy || "none");
-      return send(res, 200, { ok: true });
+      await core.applyProxy(m[1], proxy || null, typeof strict === "boolean" ? strict : undefined);
+      core.log(m[1], "you", "proxy", `${proxy || "none"}${proxy && core.getVm(m[1])?.proxy_strict ? " (strict)" : ""}`);
+      return send(res, 200, { ok: true, egress: proxy ? await core.checkEgress(m[1]) : null });
     }
     if ((m = path.match(/^\/vms\/([a-z0-9-]+)\/screenshot$/)) && method === "GET") {
       if ((await docker.state(m[1])) !== "running") throw new HttpError(409, "not running");

@@ -99,3 +99,105 @@ test("a full budget suggests a size only when one fits, and always the setting t
   await assert.rejects(core.createVm(owner, "pc-three", "small"), (e: Error) =>
     /budget full.*Stop a desktop you don't need, or raise RESOURCE_CPU_PERCENT in Tandesk's \.env\.$/s.test(e.message));
 });
+
+// ---- strict egress ----------------------------------------------------------
+
+/** Docker stubbed for proxy work: records execs and files, answers the IP echo with `ip.now`. */
+function egressBoot() {
+  const config = loadConfig({ DATA_DIR: mkdtempSync(join(tmpdir(), "tandesk-egress-")), ADMIN_PASSWORD: "x", PUBLIC_URL: "https://tandesk.test" });
+  const db = openDb(config.dataDir);
+  closers.push(() => db.raw.close());
+  const ip = { now: "185.115.9.190" };
+  const execs: string[] = [];
+  const files = new Map<string, string>();
+  const ok = (out = "") => ({ exitCode: 0, stdout: Buffer.from(out), stderr: Buffer.alloc(0) });
+  const docker = {
+    image: { state: "ready" },
+    states: async () => new Map([["pc-bet", "running"]]),
+    state: async () => "running",
+    hostResources: async () => ({ cpus: 16, memoryBytes: 64 * 1024 ** 3 }),
+    remove: async () => {},
+    homeKindFor: async () => "dir",
+    create: async () => {},
+    outdated: async () => null,
+    restart: async () => void execs.push("docker restart"),
+    putFile: async (_vm: string, path: string, data: Buffer) => void files.set(path, data.toString()),
+    exec: async (_vm: string, cmd: string[]) => {
+      execs.push(cmd.join(" "));
+      if (cmd[0] === "curl" && cmd.includes("http://127.0.0.1:3128")) return ip.now ? ok(ip.now + "\n") : { exitCode: 28, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+      return ok();
+    },
+  } as any;
+  const pushed: { title: string; body: string }[] = [];
+  const push = { send: async (m: any) => void pushed.push(m) } as any;
+  const core = createCore(config, db, docker, push, { serverIp: async () => "188.40.59.228" });
+  return { core, db, ip, execs, files, pushed };
+}
+
+test("a strict desktop never takes the route's fallback; a new desktop with a proxy is strict", async () => {
+  const { core, files } = egressBoot();
+  await core.saveEgress("home", "socks5://10.0.16.1:1080", true);
+  const { vm } = await core.createVm(owner, "pc-bet", "small", "home");
+  assert.equal(vm.proxy_strict, 1);
+  assert.deepEqual(JSON.parse(files.get("/etc/tandesk/gost.json")!).chains[0].hops[0].nodes.map((n: any) => n.name), ["upstream"]);
+  await core.applyProxy("pc-bet", "home", false);
+  assert.deepEqual(JSON.parse(files.get("/etc/tandesk/gost.json")!).chains[0].hops[0].nodes.map((n: any) => n.name), ["upstream", "direct"]);
+  await core.applyProxy("pc-bet", "home"); // not given: unchanged
+  assert.equal(core.getVm("pc-bet")!.proxy_strict, 0);
+  await assert.rejects(core.applyProxy("pc-bet", null, true), UserError);
+  await core.applyProxy("pc-bet", null);
+  assert.equal(core.getVm("pc-bet")!.proxy_strict, 0, "no proxy, nothing to be strict about");
+});
+
+test("a strict desktop leaving from the server's IP is cut off and the owner told once; it comes back when the check passes", async () => {
+  const { core, db, ip, execs, pushed } = egressBoot();
+  await core.saveEgress("home", "socks5://10.0.16.1:1080", true);
+  await core.createVm(owner, "pc-bet", "small", "home");
+  assert.equal((await core.checkEgress("pc-bet"))!.status, "ok");
+
+  ip.now = "188.40.59.228"; // say the upstream itself now leads out of the data center
+  execs.length = 0;
+  const bad = await core.checkEgress("pc-bet");
+  assert.deepEqual([bad!.status, bad!.public_ip], ["blocked", "188.40.59.228"]);
+  assert.ok(execs.includes("supervisorctl stop gost"), "the local proxy is stopped, the firewall lets nothing else out");
+  assert.equal(pushed.length, 1);
+  assert.match(pushed[0].title, /pc-bet: offline/);
+  await core.checkEgress("pc-bet");
+  assert.equal(pushed.length, 1, "no repeat while it stays blocked");
+
+  ip.now = "185.115.9.190";
+  await core.applyProxy("pc-bet", "home");
+  assert.equal((await core.checkEgress("pc-bet"))!.status, "ok");
+  const actions = db.all<{ action: string }>("SELECT action FROM events WHERE vm = 'pc-bet' AND action LIKE 'egress%' ORDER BY id").map((e) => e.action);
+  assert.deepEqual(actions, ["egress ok", "egress blocked", "egress ok"]);
+  assert.equal((await core.listVms())[0].egress!.status, "ok");
+});
+
+test("strict and proxy down: offline and notified; not strict: the fallback is only logged", async () => {
+  const { core, ip, execs, pushed } = egressBoot();
+  await core.saveEgress("home", "socks5://10.0.16.1:1080", true);
+  await core.createVm(owner, "pc-bet", "small", "home");
+  ip.now = "";
+  assert.equal((await core.checkEgress("pc-bet"))!.status, "down");
+  assert.equal(pushed.length, 1);
+
+  await core.applyProxy("pc-bet", "home", false);
+  ip.now = "188.40.59.228";
+  execs.length = 0;
+  assert.equal((await core.checkEgress("pc-bet"))!.status, "direct");
+  assert.ok(!execs.includes("supervisorctl stop gost"));
+  assert.equal(pushed.length, 1);
+});
+
+test("a restart sets the proxy again and checks the public IP", async () => {
+  const { core, ip, execs } = egressBoot();
+  await core.saveEgress("home", "socks5://10.0.16.1:1080", true);
+  await core.createVm(owner, "pc-bet", "small", "home");
+  ip.now = "188.40.59.228";
+  execs.length = 0;
+  await core.power("pc-bet", "restart", "you");
+  const after = execs.slice(execs.indexOf("docker restart"));
+  assert.ok(after.some((c) => c.startsWith("/usr/local/bin/tandesk-proxy-reload strict")), "route applied again after the restart");
+  for (let i = 0; i < 50 && !execs.includes("supervisorctl stop gost"); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(execs.includes("supervisorctl stop gost"), "the check after the restart caught the bypass");
+});

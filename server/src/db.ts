@@ -18,6 +18,8 @@ export type VmRow = {
   packages: string | null;
   /** Minutes of idleness before the desktop falls asleep; null = server default (AUTO_SLEEP_MINUTES), 0 = never. */
   auto_sleep_minutes: number | null;
+  /** Fail closed: never past the proxy, not even its fallback; blocked when the public IP is the server's own. */
+  proxy_strict: number;
   created_by: string;
   created_at: number;
   last_active_at: number;
@@ -195,7 +197,7 @@ export function openDb(dataDir: string) {
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
   db.exec(SCHEMA);
   // Columns added after the first release.
-  for (const ddl of ["ALTER TABLE keys ADD COLUMN last_used_at INTEGER", "ALTER TABLE vms ADD COLUMN root INTEGER NOT NULL DEFAULT 0", "ALTER TABLE vms ADD COLUMN title TEXT", "ALTER TABLE vms ADD COLUMN home TEXT", "ALTER TABLE vms ADD COLUMN packages TEXT", "ALTER TABLE vms ADD COLUMN auto_sleep_minutes INTEGER"]) {
+  for (const ddl of ["ALTER TABLE keys ADD COLUMN last_used_at INTEGER", "ALTER TABLE vms ADD COLUMN root INTEGER NOT NULL DEFAULT 0", "ALTER TABLE vms ADD COLUMN title TEXT", "ALTER TABLE vms ADD COLUMN home TEXT", "ALTER TABLE vms ADD COLUMN packages TEXT", "ALTER TABLE vms ADD COLUMN auto_sleep_minutes INTEGER", "ALTER TABLE vms ADD COLUMN proxy_strict INTEGER NOT NULL DEFAULT 0"]) {
     try {
       db.exec(ddl);
     } catch {

@@ -428,6 +428,9 @@ function renderManage(el, vm) {
         <span><b>Root for Claude</b><div class="small muted">Off: Claude's shell can't read the browser's logins and installs software only via apt. On: full root, including your logins on this desktop.</div></span></label>
       <label class="small muted" for="proxy">Egress proxy</label>
       <select id="proxy"><option value="">Direct (no proxy)</option>${state.proxies.map((p) => `<option ${p === vm.proxy ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
+      ${vm.proxy ? `<label class="row" for="proxy-strict" style="gap:8px"><input type="checkbox" id="proxy-strict" style="width:auto;min-height:0" ${vm.proxy_strict ? "checked" : ""}>
+        <span><b>Only through the proxy</b><div class="small muted">Offline while the proxy is down, never the route's fallback. Checked after every start and wake: leaving from the server's own IP cuts the desktop off and notifies you.</div></span></label>
+      ${vm.egress ? `<div class="small muted">Public IP ${esc(vm.egress.public_ip || "unknown")} · ${esc({ ok: "through the proxy", down: "proxy not answering", direct: "direct (fallback)", blocked: "blocked: went around the proxy" }[vm.egress.status] ?? vm.egress.status)}</div>` : ""}` : ""}
       <hr style="border:0;border-top:1px solid var(--line)">
       <div><b>Access keys</b><div class="small muted">Each Claude session that may use this desktop holds one. Revoke to cut a session off.</div></div>
       <ul class="list" id="vm-keys"><li class="muted small">Loading…</li></ul>
@@ -448,7 +451,8 @@ function renderManage(el, vm) {
   }));
   el.querySelector("#root-on").addEventListener("change", action(async (e) => (await api(`/vms/${vm.name}/root`, { method: "POST", body: { on: e.target.checked } }), toast(e.target.checked ? "Root on" : "Root off"))));
   el.querySelector("#auto-sleep").addEventListener("change", action(async (e) => (await api(`/vms/${vm.name}/auto-sleep`, { method: "POST", body: { minutes: Number(e.target.value) } }), toast(Number(e.target.value) ? "Auto-sleep on" : "Auto-sleep off"))));
-  el.querySelector("#proxy").addEventListener("change", action(async (e) => (await api(`/vms/${vm.name}/proxy`, { method: "POST", body: { proxy: e.target.value } }), toast("Proxy switched"))));
+  el.querySelector("#proxy").addEventListener("change", action(async (e) => (await api(`/vms/${vm.name}/proxy`, { method: "POST", body: { proxy: e.target.value } }), toast("Proxy switched"), route())));
+  el.querySelector("#proxy-strict")?.addEventListener("change", action(async (e) => (await api(`/vms/${vm.name}/proxy`, { method: "POST", body: { proxy: vm.proxy, strict: e.target.checked } }), toast(e.target.checked ? "Only through the proxy" : "Fallback allowed"), route())));
   el.querySelector("#del").addEventListener("click", action(async () => {
     const shown = vm.title ?? vm.name;
     if (prompt(`Type "${shown}" to delete it and all its files for good`) !== shown) return;
