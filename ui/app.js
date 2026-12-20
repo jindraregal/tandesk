@@ -421,6 +421,8 @@ function renderManage(el, vm) {
         <button data-power="start">Start</button><button data-power="restart">Restart</button><button data-power="stop" title="Shut down and free memory">Stop</button>
       </div>
       <div class="small muted">Sleep freezes the desktop instantly with everything open (memory stays reserved). Stop frees memory. Claude wakes or starts it on its next action.</div>
+      <label class="small muted" for="vm-size">Size</label>
+      <select id="vm-size">${Object.entries({ small: "Small · 2 GB, 1 CPU", medium: "Medium · 4 GB, 2 CPU", large: "Large · 8 GB, 4 CPU" }).map(([k, l]) => `<option value="${k}" ${k === vm.size ? "selected" : ""}>${l}</option>`).join("")}</select>
       <label class="small muted" for="auto-sleep">Auto-sleep when idle</label>
       <select id="auto-sleep">${[[0, "Never"], [5, "After 5 min"], [15, "After 15 min"], [30, "After 30 min"], [60, "After 1 hour"], [240, "After 4 hours"]].concat([0, 5, 15, 30, 60, 240].includes(vm.autoSleep) ? [] : [[vm.autoSleep, `After ${vm.autoSleep} min`]]).map(([m, l]) => `<option value="${m}" ${m === vm.autoSleep ? "selected" : ""}>${l}</option>`).join("")}</select>
       <div class="small muted">Idle = no Claude action, no open viewer, no file transfer and no real network or CPU work (downloads and renders keep it awake).</div>
@@ -450,6 +452,11 @@ function renderManage(el, vm) {
     route();
   }));
   el.querySelector("#root-on").addEventListener("change", action(async (e) => (await api(`/vms/${vm.name}/root`, { method: "POST", body: { on: e.target.checked } }), toast(e.target.checked ? "Root on" : "Root off"))));
+  el.querySelector("#vm-size").addEventListener("change", action(async (e) => {
+    const r = await api(`/vms/${vm.name}/size`, { method: "POST", body: { size: e.target.value } });
+    toast(r.restart_needed ? "Resized; restart the desktop to give it the new memory" : "Resized");
+    route();
+  }));
   el.querySelector("#auto-sleep").addEventListener("change", action(async (e) => (await api(`/vms/${vm.name}/auto-sleep`, { method: "POST", body: { minutes: Number(e.target.value) } }), toast(Number(e.target.value) ? "Auto-sleep on" : "Auto-sleep off"))));
   el.querySelector("#proxy").addEventListener("change", action(async (e) => (await api(`/vms/${vm.name}/proxy`, { method: "POST", body: { proxy: e.target.value } }), toast("Proxy switched"), route())));
   el.querySelector("#proxy-strict")?.addEventListener("change", action(async (e) => (await api(`/vms/${vm.name}/proxy`, { method: "POST", body: { proxy: vm.proxy, strict: e.target.checked } }), toast(e.target.checked ? "Only through the proxy" : "Fallback allowed"), route())));

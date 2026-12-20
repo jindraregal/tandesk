@@ -278,7 +278,9 @@ Limits:
   large 4 / 8) and no swap. The control plane refuses to create or start a desktop when running
   desktops would reserve more than `RESOURCE_CPU_PERCENT` / `RESOURCE_MEMORY_PERCENT` (default 30%)
   of the host, so the sum of limits never exceeds the cap. Desktops have no restart policy: after a
-  host reboot they start one at a time on first use, through the same check.
+  host reboot they start one at a time on first use, through the same check. `vm_resize` (or Size
+  under Manage) changes the limits of the existing container in place; growing a running or sleeping
+  desktop goes through the same check. Under gVisor the desktop sees the new memory after a restart.
 - **Disk.** With `DESKTOP_DISK_GB`, `/home` is a sparse ext4 image under `DESKTOP_STORAGE_DIR`
   (`/var/lib/tandesk`), loop-mounted on the host by a short-lived privileged helper. Docker's local
   volume driver can't loop-mount. A full disk fails writes inside that desktop only. The empty

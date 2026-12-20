@@ -179,6 +179,17 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
   );
 
   tool(
+    "vm_resize",
+    `Change a desktop's size (${Object.entries(SIZES).map(([k, s]) => `${k}=${s.memoryMb / 1024}GB/${s.cpus}CPU`).join(", ")}). Files, logins and open tabs stay; growing must fit the resource budget. If restart_needed comes back true, the desktop gets the new memory on its next restart.`,
+    { ...vmArg, size: z.enum(Object.keys(SIZES) as [string, ...string[]]) },
+    async (args) => {
+      const p = principal();
+      args.vm = (await core.authorizeNoStart(p, args.vm, args.key)).name;
+      return json({ vm: args.vm, ...(await core.resizeVm(args.vm, args.size, p.label)) });
+    },
+  );
+
+  tool(
     "vm_auto_sleep",
     "Set how many idle minutes before a desktop falls asleep on its own (0 = never, and never idle-stopped; omit minutes for the server default). Running tool calls, file transfers, network traffic or CPU work keep it awake.",
     { ...vmArg, minutes: z.number().int().min(0).max(10080).optional() },

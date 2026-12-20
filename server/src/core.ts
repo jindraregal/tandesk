@@ -341,6 +341,34 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
     await docker.stop(name);
   }
 
+  /**
+   * Change a desktop's size. Docker sets the new limits on the container in place; under gVisor the
+   * desktop itself sees the new memory only after a restart, which the caller is told. Growing a
+   * running or sleeping desktop must fit the budget like a start would.
+   */
+  async function resizeVm(name: string, size: string, actor: string): Promise<{ size: string; restart_needed: boolean }> {
+    if (!SIZES[size]) throw new UserError(`Size must be one of: ${Object.keys(SIZES).join(", ")}.`);
+    const vm = getVm(name);
+    if (!vm) throw new UserError(`No desktop "${name}".`);
+    if (vm.size === size) return { size, restart_needed: false };
+    const state = await docker.state(vm.name);
+    const live = state === "running" || state === "paused";
+    if (live) {
+      const b = await budget();
+      const [from, to] = [SIZES[vm.size] ?? SIZES.medium, SIZES[size]];
+      const cpus = b.cpus.used - from.cpus + to.cpus;
+      const mem = b.memoryMb.used - from.memoryMb + to.memoryMb;
+      if (cpus > b.cpus.max || mem > b.memoryMb.max) {
+        throw new UserError(`Resource budget full: as ${size}, "${displayName(vm)}" would bring running desktops to ${cpus}/${b.cpus.max} CPUs and ${(mem / 1024).toFixed(1)}/${(b.memoryMb.max / 1024).toFixed(1)} GB. Stop a desktop you don't need first.`);
+      }
+    }
+    if (state !== "missing") await docker.resize(vm.name, size);
+    db.run("UPDATE vms SET size = ? WHERE name = ?", size, vm.name);
+    log(vm.name, actor, "resized", `${vm.size} → ${size}`);
+    changed("vms");
+    return { size, restart_needed: live && !!config.desktopRuntime };
+  }
+
   async function power(name: string, action: PowerAction, actor: string) {
     const state = await docker.state(name);
     if (action === "start" || action === "wake") await ensureRunning(name);
@@ -918,7 +946,7 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
   setInterval(() => sweep().catch((e) => console.warn("[sweep]", e)), 60_000).unref();
 
   return {
-    changes, getVm, displayName, renameVm, log, track, setAutoSleep, autoSleepOf, budget, createVm, listVms, power, deleteVm, applyProxy, checkEgress, ensureRunning, recordPackages, recordHomes, onBeforeStop, onWake, hold, activity, egressNames, listEgress, saveEgress, deleteEgress,
+    changes, getVm, displayName, renameVm, log, track, setAutoSleep, autoSleepOf, budget, createVm, listVms, power, resizeVm, deleteVm, applyProxy, checkEgress, ensureRunning, recordPackages, recordHomes, onBeforeStop, onWake, hold, activity, egressNames, listEgress, saveEgress, deleteEgress,
     listKeys, revokeKey, requestRoot, setRoot, hasSessionAccess, authorize, authorizeNoStart, assertAgentControl, activateHandoff, requestAccess, requestDelete, waitApproval, decideApproval, pendingApprovals,
     setController, holdScreen, requestHuman, redeemHandoff, getHandoff, finishHandoff, dismissHandoff, waitHandoff, activeHandoffs,
     viewerOpened, viewerClosed, events, sweep,

@@ -463,6 +463,12 @@ for p in "$mnt" "$img" "$dir"; do if [ -e "$p" ]; then echo "still there: $p"; e
     await c.start();
   }
 
+  /** New memory and CPU limits for an existing container, in place: it keeps running. */
+  async function resize(vm: string, size: string) {
+    const s = SIZES[size] ?? SIZES.medium;
+    await within(30, `resizing "${vm}"`, container(vm).update({ Memory: s.memoryMb * 1024 * 1024, MemorySwap: s.memoryMb * 1024 * 1024, NanoCpus: s.cpus * 1e9 }));
+  }
+
   /** A container stuck in a pause does not answer an inspect either (seen under gVisor), hence the deadline. */
   const inspect = (vm: string) => within(30, `reading the state of "${vm}"`, container(vm).inspect());
 
@@ -731,7 +737,7 @@ for p in "$mnt" "$img" "$dir"; do if [ -e "$p" ]; then echo "still there: $p"; e
     return copies;
   }
 
-  return { docker, image, refreshImage, homeKindFor, homeKindOf, outdated, removeContainer, pause, unpause, usage, hostResources, systemDiskBytes, ensureImage, ensureNetwork, create, state, states, start, stop, restart, remove, exec, bridge, putFile, putStream, getFile, fileStream, copyToScreen };
+  return { docker, image, refreshImage, homeKindFor, homeKindOf, outdated, removeContainer, resize, pause, unpause, usage, hostResources, systemDiskBytes, ensureImage, ensureNetwork, create, state, states, start, stop, restart, remove, exec, bridge, putFile, putStream, getFile, fileStream, copyToScreen };
 }
 
 export type DockerApi = ReturnType<typeof createDocker>;

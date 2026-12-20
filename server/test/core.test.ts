@@ -201,3 +201,34 @@ test("a restart sets the proxy again and checks the public IP", async () => {
   for (let i = 0; i < 50 && !execs.includes("supervisorctl stop gost"); i++) await new Promise((r) => setTimeout(r, 10));
   assert.ok(execs.includes("supervisorctl stop gost"), "the check after the restart caught the bypass");
 });
+
+test("a desktop is resized in place; growing a running one must fit the budget", async () => {
+  const config = loadConfig({ DATA_DIR: mkdtempSync(join(tmpdir(), "tandesk-size-")), ADMIN_PASSWORD: "x", PUBLIC_URL: "https://tandesk.test", RESOURCE_CPU_PERCENT: "25" });
+  const db = openDb(config.dataDir);
+  closers.push(() => db.raw.close());
+  const resized: string[] = [];
+  const running = new Set<string>();
+  const docker = {
+    image: { state: "ready" },
+    states: async () => new Map([...running].map((vm) => [vm, "running"])),
+    state: async (vm: string) => (running.has(vm) ? "running" : "stopped"),
+    hostResources: async () => ({ cpus: 16, memoryBytes: 64 * 1024 ** 3 }),
+    remove: async () => {},
+    homeKindFor: async () => "dir",
+    create: async (vm: string) => void running.add(vm),
+    resize: async (vm: string, size: string) => void resized.push(`${vm} ${size}`),
+    exec: async () => ({ exitCode: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),
+  } as any;
+  const core = createCore(config, db, docker, createPush(config, db));
+  await core.createVm(owner, "pc-one", "small");
+  await core.createVm(owner, "pc-two", "medium"); // 3 of 4 CPUs
+  assert.deepEqual(await core.resizeVm("pc-one", "medium", "you"), { size: "medium", restart_needed: false });
+  assert.deepEqual(resized, ["pc-one medium"]);
+  assert.equal(core.getVm("pc-one")!.size, "medium");
+  await assert.rejects(core.resizeVm("pc-one", "large", "you"), /budget full/);
+  assert.equal(core.getVm("pc-one")!.size, "medium", "unchanged when refused");
+  await assert.rejects(core.resizeVm("pc-one", "huge", "you"), UserError);
+  running.delete("pc-two");
+  await core.resizeVm("pc-two", "large", "you"); // stopped: no budget check now, start checks it
+  assert.equal(core.getVm("pc-two")!.size, "large");
+});

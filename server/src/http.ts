@@ -462,6 +462,9 @@ export function createHttp(ctx: Ctx) {
       core.setRoot(m[1], !!(await jsonBody(req)).on, "you");
       return send(res, 200, { ok: true });
     }
+    if ((m = path.match(/^\/vms\/([a-z0-9-]+)\/size$/)) && method === "POST") {
+      return send(res, 200, await core.resizeVm(m[1], String((await jsonBody(req)).size ?? ""), "you"));
+    }
     if ((m = path.match(/^\/vms\/([a-z0-9-]+)\/proxy$/)) && method === "POST") {
       const { proxy, strict } = await jsonBody(req);
       await core.ensureRunning(m[1]);
