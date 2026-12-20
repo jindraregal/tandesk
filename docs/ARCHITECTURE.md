@@ -281,6 +281,13 @@ a browser behind a home proxy reports the zone and language that go with its IP.
 settings, put in the container's environment when it is made (a change rebuilds it around the kept
 /home); nothing masks the operating system, the GPU, fonts or the user agent.
 
+`vm_mouse` (or Manage) sets how Claude's pointer reaches what it clicks: with smooth on (the
+default) it walks a ghost-cursor path from where it is, with that library's own options and defaults
+(overshoot, a random spot in the target, Fitts-law speed, pause after a click). The desktop's real
+X pointer moves (xdotool), so a person watching sees it; browser clicks still go through Playwright,
+at the spot the pointer reached. It changes timing and paths only: no captcha solving, no fingerprint
+masking.
+
 ## Resource limits
 
 - **CPU and memory.** Each desktop has hard Docker limits for its size (small 1 CPU / 2 GB, medium 2 / 4,

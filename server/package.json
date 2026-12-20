@@ -4,7 +4,11 @@
   "description": "Tandesk control plane: durable, named virtual PCs for Claude over MCP",
   "private": true,
   "license": "Apache-2.0",
-  "repository": { "type": "git", "url": "git+https://github.com/jindraregal/tandesk.git", "directory": "server" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jindraregal/tandesk.git",
+    "directory": "server"
+  },
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -20,6 +24,7 @@
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@novnc/novnc": "^1.7.0",
     "dockerode": "^5.0.1",
+    "ghost-cursor": "^1.4.4",
     "playwright-core": "^1.64.0",
     "tldts": "^7.6.6",
     "web-push": "^3.6.7",

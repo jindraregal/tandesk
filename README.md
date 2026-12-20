@@ -79,7 +79,7 @@ want one to ten machines for your own Claude, read on.
 
 | | Tools |
 | --- | --- |
-| **Desktops** | `vm_create` (returns a key, no approval), `vm_list`, `vm_request_access` (owner approves on phone), `vm_power`, `vm_resize`, `vm_look`, `vm_auto_sleep`, `vm_rename`, `vm_delete` (always approved), `vm_set_proxy`, `vm_request_root` (owner approves) |
+| **Desktops** | `vm_create` (returns a key, no approval), `vm_list`, `vm_request_access` (owner approves on phone), `vm_power`, `vm_resize`, `vm_look`, `vm_mouse`, `vm_auto_sleep`, `vm_rename`, `vm_delete` (always approved), `vm_set_proxy`, `vm_request_root` (owner approves) |
 | **Terminal** | `exec` (bash as an unprivileged user, background jobs), `install_apps` (apt) |
 | **Files** | `file_read`, `file_write`, `file_list`, `file_link` (signed URL for big files, `curl -T` / `curl -O`) |
 | **Browser** | `browser_navigate`, `browser_snapshot` (ARIA tree), `browser_act` (Playwright selectors), `browser_screenshot`, `browser_eval`, `browser_tabs`, `browser_upload` (attach desktop files to a page, no file dialog) |
@@ -266,7 +266,9 @@ Debian, TigerVNC, Xfce, Chromium, [noVNC](https://github.com/novnc/noVNC) (MPL-2
 [gost](https://github.com/go-gost/gost) (MIT), [Playwright](https://playwright.dev) (Apache-2.0),
 the [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) (MIT),
 [dockerode](https://github.com/apocas/dockerode) (Apache-2.0), [web-push](https://github.com/web-push-libs/web-push) (MPL-2.0),
-[ws](https://github.com/websockets/ws) (MIT), [tldts](https://github.com/remusao/tldts) (MIT), the
+[ws](https://github.com/websockets/ws) (MIT), [tldts](https://github.com/remusao/tldts) (MIT),
+[ghost-cursor](https://github.com/Xetera/ghost-cursor) (MIT per its LICENSE file; its package.json says ISC, also permissive) with
+[bezier-js](https://github.com/Pomax/bezierjs) (MIT) for the pointer's paths, the
 [Anthropic TypeScript SDK](https://github.com/anthropics/anthropic-sdk-typescript) (Apache-2.0). The GPL desktop components run as separate programs
 inside the image; Tandesk's own code is Apache-2.0.
 

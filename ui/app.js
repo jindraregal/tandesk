@@ -429,6 +429,15 @@ function renderManage(el, vm) {
       <label class="small muted" for="auto-sleep">Auto-sleep when idle</label>
       <select id="auto-sleep">${[[0, "Never"], [5, "After 5 min"], [15, "After 15 min"], [30, "After 30 min"], [60, "After 1 hour"], [240, "After 4 hours"]].concat([0, 5, 15, 30, 60, 240].includes(vm.autoSleep) ? [] : [[vm.autoSleep, `After ${vm.autoSleep} min`]]).map(([m, l]) => `<option value="${m}" ${m === vm.autoSleep ? "selected" : ""}>${l}</option>`).join("")}</select>
       <div class="small muted">Idle = no Claude action, no open viewer, no file transfer and no real network or CPU work (downloads and renders keep it awake).</div>
+      <label class="row" for="mouse-smooth" style="gap:8px"><input type="checkbox" id="mouse-smooth" style="width:auto;min-height:0" ${vm.cursor?.smooth ? "checked" : ""}>
+        <span><b>Smooth mouse</b><div class="small muted">Claude's pointer glides to what it clicks (ghost-cursor) instead of jumping, so hover menus react and you can follow it.</div></span></label>
+      <details id="mouse-more"><summary class="small muted">Mouse options (ghost-cursor, its defaults)</summary>
+        <div class="stack" style="gap:6px;margin-top:6px">
+          ${[["moveSpeed", "Move speed (empty = random)"], ["overshootThreshold", "Overshoot past px"], ["paddingPercentage", "Click spot: 0 = anywhere, 100 = center"], ["hesitate", "Wait before click, ms"], ["waitForClick", "Press length, ms"], ["moveDelay", "Pause after click, ms"], ["scrollSpeed", "Scroll speed 1–100"], ["scrollDelay", "Pause after scroll, ms"], ["maxTries", "Tries on a moving target"]].map(([k, l]) => `<label class="row small" style="gap:8px"><span class="grow">${l}</span><input data-mouse="${k}" type="number" step="any" style="width:7em" value="${esc(vm.cursor?.[k] ?? "")}"></label>`).join("")}
+          <label class="row small" style="gap:8px"><input type="checkbox" id="mouse-rand" style="width:auto;min-height:0" ${vm.cursor?.randomizeMoveDelay ? "checked" : ""}><span>Random pause after click (0 to the value above)</span></label>
+          <div class="row" style="gap:6px"><button id="mouse-save">Save</button><button id="mouse-reset">Defaults</button></div>
+        </div>
+      </details>
       <label class="row" for="root-on" style="gap:8px"><input type="checkbox" id="root-on" style="width:auto;min-height:0" ${vm.root ? "checked" : ""}>
         <span><b>Root for Claude</b><div class="small muted">Off: Claude's shell can't read the browser's logins and installs software only via apt. On: full root, including your logins on this desktop.</div></span></label>
       <label class="small muted" for="proxy">Egress proxy</label>
@@ -454,6 +463,15 @@ function renderManage(el, vm) {
     toast("Renamed");
     route();
   }));
+  el.querySelector("#mouse-smooth").addEventListener("change", action(async (e) => (await api(`/vms/${vm.name}/mouse`, { method: "POST", body: { smooth: e.target.checked } }), toast(e.target.checked ? "Smooth mouse on" : "Smooth mouse off"))));
+  el.querySelector("#mouse-save").addEventListener("click", action(async () => {
+    const body = { randomizeMoveDelay: el.querySelector("#mouse-rand").checked };
+    el.querySelectorAll("[data-mouse]").forEach((i) => (body[i.dataset.mouse] = i.value.trim() === "" ? (i.dataset.mouse === "moveSpeed" ? null : undefined) : Number(i.value)));
+    await api(`/vms/${vm.name}/mouse`, { method: "POST", body });
+    toast("Mouse options saved");
+    route();
+  }));
+  el.querySelector("#mouse-reset").addEventListener("click", action(async () => (await api(`/vms/${vm.name}/mouse`, { method: "POST", body: { reset: true } }), toast("Mouse back to defaults"), route())));
   el.querySelector("#root-on").addEventListener("change", action(async (e) => (await api(`/vms/${vm.name}/root`, { method: "POST", body: { on: e.target.checked } }), toast(e.target.checked ? "Root on" : "Root off"))));
   el.querySelector("#look-save").addEventListener("click", action(async () => {
     const v = (id) => el.querySelector(id).value.trim();

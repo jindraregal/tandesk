@@ -1,4 +1,6 @@
 // Screen-level control: screenshots and xdotool input on display :1.
+import { setTimeout as sleep } from "node:timers/promises";
+import { MOUSE_DEFAULTS, afterClick, route, walkArgs, type Box, type MouseOptions, type Point } from "./cursor.ts";
 import { UserError } from "./core.ts";
 import type { DockerApi } from "./docker.ts";
 
@@ -21,6 +23,7 @@ export type HumanInput =
   | { action: "clipboard_get" };
 
 const int = (n: number) => String(Math.round(n));
+
 const SHOT = "/home/desk/.tandesk-shot.png";
 
 /**
@@ -65,11 +68,36 @@ export function createDesktop(docker: DockerApi) {
     if (r.exitCode !== 0) throw new Error(`xdotool: ${r.stderr.toString().trim()}`);
   }
 
-  /** Returns text for clipboard_get, otherwise a short confirmation. */
-  async function act(vm: string, a: DesktopAction): Promise<string> {
+  /** Where the pointer is and how big the screen is; null if xdotool can't tell. */
+  async function pointer(vm: string): Promise<{ at: Point; screen: { width: number; height: number } } | null> {
+    const r = await docker.exec(vm, ["sh", "-c", "xdotool getmouselocation --shell && xdotool getdisplaygeometry"], { as: "desk", timeoutSeconds: 10 }).catch(() => null);
+    const m = r?.exitCode === 0 ? r.stdout.toString().match(/X=(\d+)\s+Y=(\d+)[\s\S]*?^(\d+) (\d+)$/m) : null;
+    return m ? { at: { x: +m[1], y: +m[2] }, screen: { width: +m[3], height: +m[4] } } : null;
+  }
+
+  /**
+   * xdotool arguments that bring the pointer to `to`: ghost-cursor's path from where it is when the
+   * owner's mouse options say smooth (with overshoot when `box` is a target), else a jump.
+   */
+  async function walk(vm: string, to: Point, o: MouseOptions, box?: Box): Promise<string[]> {
+    const p = o.smooth ? await pointer(vm) : null;
+    return p ? walkArgs(route(p.at, to, o, box), p.screen) : ["mousemove", int(to.x), int(to.y)];
+  }
+
+  /** Bring the visible pointer to a screen point (a browser target), if it is on the screen. */
+  async function glide(vm: string, to: Point, o: MouseOptions, box?: Box): Promise<void> {
+    const p = await pointer(vm);
+    if (!p || to.x < 0 || to.y < 0 || to.x >= p.screen.width || to.y >= p.screen.height) return;
+    await xdo(vm, walkArgs(route(p.at, to, o, box), p.screen));
+  }
+
+  const secs = (ms: number) => (ms / 1000).toFixed(3);
+
+  /** Returns text for clipboard_get, otherwise a short confirmation. o: the desktop's mouse options. */
+  async function act(vm: string, a: DesktopAction, o: MouseOptions = { ...MOUSE_DEFAULTS, smooth: false }): Promise<string> {
     switch (a.action) {
       case "move":
-        await xdo(vm, ["mousemove", int(a.x), int(a.y)]);
+        await xdo(vm, await walk(vm, a, o));
         return `moved to ${int(a.x)},${int(a.y)}`;
       case "click":
       case "double_click":
@@ -77,15 +105,24 @@ export function createDesktop(docker: DockerApi) {
       case "middle_click": {
         const button = a.action === "right_click" ? "3" : a.action === "middle_click" ? "2" : "1";
         const repeat = a.action === "double_click" ? ["--repeat", "2", "--delay", "80"] : [];
-        await xdo(vm, ["mousemove", int(a.x), int(a.y), "click", ...repeat, button]);
+        if (!o.smooth) await xdo(vm, ["mousemove", int(a.x), int(a.y), "click", ...repeat, button]);
+        else {
+          // GhostCursor.click: hesitate, press, waitForClick, release; then the pause after a click.
+          const press = ["mousedown", button, "sleep", secs(o.waitForClick), "mouseup", button];
+          await xdo(vm, [...(await walk(vm, a, o)), "sleep", secs(o.hesitate), ...press, ...(a.action === "double_click" ? ["sleep", "0.080", ...press] : [])]);
+          await sleep(afterClick(o));
+        }
         return `${a.action} at ${int(a.x)},${int(a.y)}`;
       }
       case "drag":
-        await xdo(vm, ["mousemove", int(a.x), int(a.y), "mousedown", "1", "mousemove", "--sync", int(a.to_x), int(a.to_y), "mouseup", "1"]);
+        await xdo(vm, o.smooth
+          ? [...(await walk(vm, a, o)), "mousedown", "1", ...walkArgs(route(a, { x: a.to_x, y: a.to_y }, o)), "mouseup", "1"]
+          : ["mousemove", int(a.x), int(a.y), "mousedown", "1", "mousemove", "--sync", int(a.to_x), int(a.to_y), "mouseup", "1"]);
         return `dragged ${int(a.x)},${int(a.y)} → ${int(a.to_x)},${int(a.to_y)}`;
       case "scroll": {
         const button = { up: "4", down: "5", left: "6", right: "7" }[a.direction];
-        await xdo(vm, ["mousemove", int(a.x), int(a.y), "click", "--repeat", String(a.amount ?? 3), "--delay", "30", button]);
+        await xdo(vm, [...(await walk(vm, a, o)), "click", "--repeat", String(a.amount ?? 3), "--delay", "30", button]);
+        if (o.smooth) await sleep(o.scrollDelay);
         return `scrolled ${a.direction}`;
       }
       case "type":
@@ -145,7 +182,7 @@ export function createDesktop(docker: DockerApi) {
     }
   }
 
-  return { screenshot, act, humanInput };
+  return { screenshot, act, humanInput, glide };
 }
 
 export type Desktop = ReturnType<typeof createDesktop>;

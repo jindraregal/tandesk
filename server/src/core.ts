@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { SIZES, type Config } from "./config.ts";
 import { randomToken, sha256 } from "./crypto.ts";
 import type { ApprovalRow, Db, EgressRow, EventRow, HandoffRow, VmRow } from "./db.ts";
+import { MOUSE_DEFAULTS, mergeMouse, mouseDiff, mouseOptions, type MouseOptions } from "./cursor.ts";
 import type { DockerApi, Look, VmState } from "./docker.ts";
 import type { Activity } from "./patching-rules.ts";
 import type { Push } from "./push.ts";
@@ -273,6 +274,7 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
       viewers: viewers.get(vm.name) ?? 0,
       autoSleep: autoSleepOf(vm),
       look: { screen: vm.screen, timezone: vm.timezone, language: vm.language },
+      cursor: mouseOptions(vm.mouse),
       egress: egressSeen.get(vm.name) ?? null,
     }));
   }
@@ -449,6 +451,23 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
     handoff: !!db.get("SELECT id FROM handoffs WHERE vm = ? AND status IN ('pending', 'active')", name),
     lastActiveAt: Math.max(getVm(name)?.last_active_at ?? 0, lastWork.get(name) ?? 0, humanLastSeen.get(name) ?? 0),
   });
+
+  /** How Claude's pointer moves on this desktop (cursor.ts); change = only the fields to set, null = defaults. */
+  function setMouse(name: string, change: Record<string, unknown> | null, actor: string): MouseOptions {
+    const vm = getVm(name);
+    if (!vm) throw new UserError(`No desktop "${name}".`);
+    let next: MouseOptions;
+    try {
+      next = change ? mergeMouse(mouseOptions(vm.mouse), change) : { ...MOUSE_DEFAULTS };
+    } catch (e: any) {
+      throw new UserError(`Mouse option ${e.message}.`);
+    }
+    const diff = mouseDiff(next);
+    db.run("UPDATE vms SET mouse = ? WHERE name = ?", Object.keys(diff).length ? JSON.stringify(diff) : null, vm.name);
+    log(vm.name, actor, "mouse", Object.keys(diff).length ? Object.entries(diff).map(([k, v]) => `${k}=${v}`).join(" ") : "defaults");
+    changed("vms");
+    return next;
+  }
 
   const autoSleepOf = (vm: VmRow) => vm.auto_sleep_minutes ?? config.autoSleepMinutes;
 
@@ -976,7 +995,7 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
   setInterval(() => sweep().catch((e) => console.warn("[sweep]", e)), 60_000).unref();
 
   return {
-    changes, getVm, displayName, renameVm, log, track, setAutoSleep, autoSleepOf, budget, createVm, listVms, power, resizeVm, setLook, deleteVm, applyProxy, checkEgress, ensureRunning, recordPackages, recordHomes, onBeforeStop, onWake, hold, activity, egressNames, listEgress, saveEgress, deleteEgress,
+    changes, getVm, displayName, renameVm, log, track, setAutoSleep, autoSleepOf, setMouse, budget, createVm, listVms, power, resizeVm, setLook, deleteVm, applyProxy, checkEgress, ensureRunning, recordPackages, recordHomes, onBeforeStop, onWake, hold, activity, egressNames, listEgress, saveEgress, deleteEgress,
     listKeys, revokeKey, requestRoot, setRoot, hasSessionAccess, authorize, authorizeNoStart, assertAgentControl, activateHandoff, requestAccess, requestDelete, waitApproval, decideApproval, pendingApprovals,
     setController, holdScreen, requestHuman, redeemHandoff, getHandoff, finishHandoff, dismissHandoff, waitHandoff, activeHandoffs,
     viewerOpened, viewerClosed, events, sweep,

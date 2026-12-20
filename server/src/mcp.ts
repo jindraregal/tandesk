@@ -2,11 +2,14 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import * as z from "zod";
+import { setTimeout as sleep } from "node:timers/promises";
 import { SIZES, type Config } from "./config.ts";
 import { sign } from "./crypto.ts";
 import { UserError, type Core, type Principal } from "./core.ts";
 import { locate, type BrowserApi } from "./browser.ts";
 import type { Desktop, DesktopAction } from "./desktop.ts";
+import { afterClick, boxPoint, mouseOptions, scrollSteps, type Box, type MouseOptions } from "./cursor.ts";
+import type { Locator, Page } from "playwright-core";
 import { HOME, type DockerApi, type RunAs } from "./docker.ts";
 import type { VmRow } from "./db.ts";
 import { CHOOSER_HOST, type Accounts } from "./accounts.ts";
@@ -198,6 +201,31 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
       const p = principal();
       args.vm = (await core.authorizeNoStart(p, args.vm, args.key)).name;
       return json({ vm: args.vm, ...(await core.setLook(args.vm, { screen: args.screen, timezone: args.timezone, language: args.language }, p.label)) });
+    },
+  );
+
+  tool(
+    "vm_mouse",
+    "How the pointer moves on a desktop before desktop_action and browser_act clicks (ghost-cursor). smooth: glide there instead of jumping (default on). The rest are ghost-cursor's options with its defaults: moveSpeed (null = random), overshootThreshold 500 px, paddingPercentage 0 (0 = anywhere in the target, 100 = center), hesitate 0, waitForClick 0, moveDelay 2000 ms after a click (randomizeMoveDelay: 0..moveDelay), scrollSpeed 100 (instant), scrollDelay 200, maxTries 10. Leave fields out to keep them; reset=true for all defaults. Returns the options in force.",
+    {
+      ...vmArg,
+      smooth: z.boolean().optional(),
+      moveSpeed: z.number().min(0.1).max(100).nullable().optional(),
+      overshootThreshold: z.number().min(0).max(10000).optional(),
+      paddingPercentage: z.number().min(0).max(100).optional(),
+      hesitate: z.number().min(0).max(10000).optional(),
+      waitForClick: z.number().min(0).max(10000).optional(),
+      moveDelay: z.number().min(0).max(10000).optional(),
+      randomizeMoveDelay: z.boolean().optional(),
+      scrollSpeed: z.number().min(1).max(100).optional(),
+      scrollDelay: z.number().min(0).max(10000).optional(),
+      maxTries: z.number().int().min(1).max(50).optional(),
+      reset: z.boolean().optional(),
+    },
+    async ({ vm: name, key, reset, ...change }) => {
+      const p = principal();
+      const vm = await core.authorizeNoStart(p, name, key);
+      return json({ vm: core.displayName(vm), mouse: core.setMouse(vm.name, reset ? null : change, p.label) });
     },
   );
 
@@ -423,7 +451,7 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
       screenshot: z.boolean().optional(),
     },
     async (args) => {
-      await use(args, args.action, args.action === "type" ? `${args.text?.length ?? 0} chars` : (args.keys ?? args.command ?? ""), true);
+      const vm = await use(args, args.action, args.action === "type" ? `${args.text?.length ?? 0} chars` : (args.keys ?? args.command ?? ""), true);
       const need = (k: keyof typeof args) => {
         if (args[k] === undefined) throw new UserError(`${args.action} needs ${String(k)}`);
       };
@@ -433,7 +461,7 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
       if (["type", "clipboard_set"].includes(args.action)) need("text");
       if (args.action === "key") need("keys");
       if (args.action === "launch") need("command");
-      const result = await desktop.act(args.vm, args as unknown as DesktopAction);
+      const result = await desktop.act(args.vm, args as unknown as DesktopAction, mouseOptions(vm.mouse));
       if (args.screenshot) {
         await new Promise((r) => setTimeout(r, 400));
         return image(await desktop.screenshot(args.vm), result);
@@ -472,6 +500,45 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
     { readOnlyHint: true },
   );
 
+  /**
+   * GhostCursor.move for a browser target, with the desktop's real pointer: scroll it into view,
+   * pick ghost-cursor's random point in it, walk there on screen, and try again (up to maxTries) if
+   * the target moved meanwhile. Returns the point relative to the element, where Playwright then
+   * clicks; undefined when the mouse options say jump (Playwright's own center click).
+   */
+  async function aim(vm: string, page: Page, l: Locator, o: MouseOptions): Promise<{ x: number; y: number } | undefined> {
+    if (!o.smooth) return;
+    await l.waitFor({ state: "visible", timeout: 15_000 });
+    const before = await l.boundingBox();
+    const view = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }));
+    if (before && o.scrollSpeed < 100) {
+      const dy = before.y < 0 ? before.y : before.y + before.height > view.h ? before.y + before.height - view.h : 0;
+      const dx = before.x < 0 ? before.x : before.x + before.width > view.w ? before.x + before.width - view.w : 0;
+      for (const s of scrollSteps({ x: dx, y: dy }, o.scrollSpeed)) await page.mouse.wheel(s.x, s.y);
+    }
+    await l.scrollIntoViewIfNeeded({ timeout: 15_000 });
+    let box = await l.boundingBox();
+    if (!box) return;
+    if (before && (before.x !== box.x || before.y !== box.y)) await sleep(o.scrollDelay);
+    // Viewport to screen: the browser window's position plus its toolbar height (window chrome above the page).
+    const at = await page.evaluate(() => ({ x: screenX + (outerWidth - innerWidth) / 2, y: screenY + outerHeight - innerHeight })).catch(() => null);
+    for (let tries = 0; ; tries++) {
+      const to = boxPoint(box, o.paddingPercentage);
+      if (at) {
+        const shift = (b: Box): Box => ({ ...b, x: b.x + at.x, y: b.y + at.y });
+        await desktop.glide(vm, { x: to.x + at.x, y: to.y + at.y }, o, shift(box)).catch(() => {});
+      }
+      const now = await l.boundingBox();
+      if (!now) return;
+      const inside = to.x > now.x && to.x <= now.x + now.width && to.y > now.y && to.y <= now.y + now.height;
+      if (inside || tries + 1 >= o.maxTries) {
+        const p = inside ? to : boxPoint(now, 100);
+        return { x: p.x - now.x, y: p.y - now.y };
+      }
+      box = now;
+    }
+  }
+
   tool(
     "browser_act",
     'Interact with the current tab. target is a Playwright selector: role=button[name="Sign in"], text=Continue, label=Email, placeholder=Search, css=.btn, or plain CSS. Actions: click, dblclick, fill (value), type (value, key by key), press (value e.g. "Enter"; target optional), select (value), check, uncheck, hover, wait_for (target appears), back, forward, reload.',
@@ -483,23 +550,40 @@ export function createMcpServer(ctx: Ctx, principal: () => Principal) {
       snapshot: z.boolean().optional().describe("Return a fresh snapshot afterwards"),
     },
     async (args) => {
-      await use(args, `browser ${args.action}`, args.target ?? "", true);
+      const vm = await use(args, `browser ${args.action}`, args.target ?? "", true);
       const page = await browser.page(args.vm);
+      const o = mouseOptions(vm.mouse);
       const loc = () => {
         if (!args.target) throw new UserError(`${args.action} needs a target selector`);
         return locate(page, args.target).first();
       };
       const opts = { timeout: 15_000 };
       switch (args.action) {
-        case "click": await loc().click(opts); break;
-        case "dblclick": await loc().dblclick(opts); break;
+        case "click":
+        case "dblclick":
+        case "check":
+        case "uncheck": {
+          const l = loc();
+          const position = await aim(vm.name, page, l, o);
+          if (position) await sleep(o.hesitate);
+          const how = { ...opts, ...(position ? { position, delay: o.waitForClick } : {}) };
+          if (args.action === "click") await l.click(how);
+          else if (args.action === "dblclick") await l.dblclick(how);
+          else if (args.action === "check") await l.check(position ? { ...opts, position } : opts);
+          else await l.uncheck(position ? { ...opts, position } : opts);
+          if (position) await sleep(afterClick(o));
+          break;
+        }
         case "fill": await loc().fill(args.value ?? "", opts); break;
         case "type": await loc().pressSequentially(args.value ?? "", { delay: 30, ...opts }); break;
         case "press": args.target ? await loc().press(args.value ?? "Enter", opts) : await page.keyboard.press(args.value ?? "Enter"); break;
         case "select": await loc().selectOption(args.value ?? "", opts); break;
-        case "check": await loc().check(opts); break;
-        case "uncheck": await loc().uncheck(opts); break;
-        case "hover": await loc().hover(opts); break;
+        case "hover": {
+          const l = loc();
+          const position = await aim(vm.name, page, l, o);
+          await l.hover(position ? { ...opts, position } : opts);
+          break;
+        }
         case "wait_for": await loc().waitFor({ timeout: 30_000 }); break;
         case "back": await page.goBack(opts); break;
         case "forward": await page.goForward(opts); break;
