@@ -231,7 +231,7 @@ them with `docker compose up -d` in that directory.
 | `VM_NETWORK` | `tandesk-vms` | Docker network of the desktops |
 | `VM_NETWORK_SUBNET` / `VM_NETWORK_GATEWAY` | Docker's choice | Fixed subnet (e.g. `10.0.16.0/24`) so host services, such as an upstream proxy, can bind to the gateway. Applied once no desktop is running |
 | `ANTHROPIC_API_KEY` | — | Optional. Claude then works out the sign-in steps of sites without built-in ones (Sign-in vault) from a summary of the page with nothing typed in it; without a key, fixed rules do. Requests allow Anthropic's server-side fallback model |
-| `SIGNIN_MODEL` | `claude-opus-5-5` | The model for that |
+| `SIGNIN_MODEL` | `claude-opus-5-6` | The model for that |
 
 ## Security model, briefly
 

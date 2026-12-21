@@ -109,7 +109,7 @@ export function loadConfig(env = process.env) {
     contact: env.VAPID_CONTACT ?? "mailto:admin@localhost",
     /** With an Anthropic API key, Claude works out the sign-in steps of sites without built-in ones (autologin.ts). */
     anthropicApiKey: env.ANTHROPIC_API_KEY || undefined,
-    signinModel: env.SIGNIN_MODEL || "claude-opus-5-5",
+    signinModel: env.SIGNIN_MODEL || "claude-opus-5-6",
     secrets,
     saveSecrets,
     generated,

@@ -497,14 +497,14 @@ test("Claude as the planner: server-side fallbacks on, no locators sent; a refus
     sent.push({ body: JSON.parse(String(init?.body)), beta: new Headers(init?.headers).get("anthropic-beta") ?? "" });
     return reply();
   };
-  const planner = claudePlanner({ apiKey: "sk-ant-test", model: "claude-opus-5-5", fetch: fakeFetch });
+  const planner = claudePlanner({ apiKey: "sk-ant-test", model: "claude-opus-5-6", fetch: fakeFetch });
   const p = page(el(0, { kind: "text", type: "email" }), el(1, { kind: "password" }), el(2, { kind: "button", text: "Log in" }));
   const message = (text: string, stop_reason = "end_turn") =>
-    Response.json({ id: "msg_test", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text }], stop_reason, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } });
+    Response.json({ id: "msg_test", type: "message", role: "assistant", model: "claude-opus-5-6", content: [{ type: "text", text }], stop_reason, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } });
 
   reply = () => message(JSON.stringify({ state: "act", actions: [{ action: "fill_password", element: 1 }] }));
   assert.deepEqual(await planner(p, ctx("shop.example")), { state: "act", actions: [{ action: "fill_password", element: 1 }], by: "claude" });
-  assert.equal(sent[0].body.model, "claude-opus-5-5");
+  assert.equal(sent[0].body.model, "claude-opus-5-6");
   assert.equal(sent[0].body.fallbacks, "default");
   assert.equal(sent[0].body.output_config.effort, "low");
   assert.match(sent[0].beta, /server-side-fallback-2026-07-01/);
