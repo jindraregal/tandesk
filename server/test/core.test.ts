@@ -274,10 +274,14 @@ test("a handoff never expires; its link does, the signed-in app still opens it",
   await core.createVm(owner, "pc-wait", "small");
   const h = await core.requestHuman(owner, "pc-wait", "sign in");
   assert.equal(sent.at(-1).handoff, h.id, "the push carries the handoff for its Continue/Cancel buttons");
+  assert.equal(core.peekHandoff(h.link.split("/h/")[1]), true, "a fresh link is alive");
+  assert.equal(core.peekHandoff(h.link.split("/h/")[1]), true, "looking does not use it up");
+  assert.equal(core.peekHandoff("nope"), false);
   db.run("UPDATE handoffs SET created_at = created_at - 86400000, expires_at = expires_at - 86400000 WHERE id = ?", h.id);
   await core.sweep();
   assert.equal(core.getHandoff(h.id)!.status, "pending", "a day later it still waits");
   assert.equal(core.redeemHandoff(h.link.split("/h/")[1]), null, "the old link no longer opens it");
+  assert.equal(core.peekHandoff(h.link.split("/h/")[1]), false, "and HEAD says so");
   assert.ok(core.activateHandoff(h.id), "the app still does");
   core.finishHandoff(h.id, null);
   assert.equal((await core.waitHandoff(h.id, 0)).status, "done");

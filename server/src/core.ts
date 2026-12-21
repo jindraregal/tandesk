@@ -837,6 +837,11 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
   }
 
   /** First click on a handoff link wins; later clicks (without the cookie it set) get nothing. */
+  /** Is this handoff link still unused and unexpired? Only looks, never redeems (HEAD /h/<token>). */
+  function peekHandoff(token: string): boolean {
+    return !!db.get("SELECT 1 AS ok FROM handoffs WHERE token_hash = ? AND status = 'pending' AND redeemed_at IS NULL AND expires_at > ?", sha256(token), now());
+  }
+
   function redeemHandoff(token: string): HandoffRow | null {
     const r = db.run(
       "UPDATE handoffs SET status = 'active', redeemed_at = ? WHERE token_hash = ? AND status = 'pending' AND redeemed_at IS NULL AND expires_at > ?",
@@ -997,7 +1002,7 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
   return {
     changes, getVm, displayName, renameVm, log, track, setAutoSleep, autoSleepOf, setMouse, budget, createVm, listVms, power, resizeVm, setLook, deleteVm, applyProxy, checkEgress, ensureRunning, recordPackages, recordHomes, onBeforeStop, onWake, hold, activity, egressNames, listEgress, saveEgress, deleteEgress,
     listKeys, revokeKey, requestRoot, setRoot, hasSessionAccess, authorize, authorizeNoStart, assertAgentControl, activateHandoff, requestAccess, requestDelete, waitApproval, decideApproval, pendingApprovals,
-    setController, holdScreen, requestHuman, redeemHandoff, getHandoff, finishHandoff, dismissHandoff, waitHandoff, activeHandoffs,
+    setController, holdScreen, requestHuman, peekHandoff, redeemHandoff, getHandoff, finishHandoff, dismissHandoff, waitHandoff, activeHandoffs,
     viewerOpened, viewerClosed, events, sweep,
   };
 }

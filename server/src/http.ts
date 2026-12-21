@@ -607,6 +607,8 @@ export function createHttp(ctx: Ctx) {
     if (p.startsWith("/api/")) return api(req, res, url);
     if ((m = p.match(/^\/files\/([\w.-]+)$/))) return fileLink(req, res, m[1]);
     if ((m = p.match(/^\/h\/([\w-]+)$/))) {
+      // HEAD only checks that the link still opens (an agent before sending it, a link preview); GET redeems it.
+      if (req.method === "HEAD") return send(res, core.peekHandoff(m[1]) ? 200 : 410, "");
       const h = core.redeemHandoff(m[1]);
       if (!h) {
         // Already redeemed: fine if this browser holds the cookie for it (a reload), else gone.
