@@ -448,7 +448,7 @@ echo "TANDESK-FIREWALL $(cat /run/tandesk-firewall 2>/dev/null)"`;
     inFlight: inFlight.get(name) ?? 0,
     controller: getVm(name)?.controller ?? "agent",
     viewers: viewers.get(name) ?? 0,
-    handoff: !!db.get("SELECT id FROM handoffs WHERE vm = ? AND status IN ('pending', 'active')", name),
+    handoffAt: db.get<{ at: number | null }>("SELECT max(coalesce(redeemed_at, created_at)) AS at FROM handoffs WHERE vm = ? AND status IN ('pending', 'active')", name)?.at ?? null,
     lastActiveAt: Math.max(getVm(name)?.last_active_at ?? 0, lastWork.get(name) ?? 0, humanLastSeen.get(name) ?? 0),
   });
 
