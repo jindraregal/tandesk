@@ -348,11 +348,12 @@ holds up a tool call.
   reason: the desktop starts on what it has.
 - **Running desktops** get `apt-get upgrade` in place as root (non-interactive, existing config
   kept, niced, 25 min timeout, apt caches cleared). It is skipped while a tool call is in flight,
-  a human has taken over, a viewer is open or a handoff is pending (retried on the next run), and
+  a human has taken over or a viewer is open (retried on the next run), and
   when the desktop's system layer already exceeds `DESKTOP_SYSTEM_DISK_GB`. If Chromium was
   upgraded it is restarted (clean quit, so cookies and tabs are saved; the policy restores the tabs)
   only once the desktop has been quiet for 5 minutes and nobody is driving or watching, and only if
-  it was open.
+  it was open. An open handoff delays that restart for up to 24 hours, not the upgrade itself. A
+  Chromium that started before its binary changed on disk counts as outdated and is restarted too.
 - **Sleeping desktops** are patched in the background 30 s after they wake. One that has slept for
   more than `DESKTOP_ASLEEP_STOP_DAYS` (default 7) on an outdated image is stopped (after a clean
   Chromium quit), so it moves to the new image on its next use.

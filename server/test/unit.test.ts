@@ -107,16 +107,18 @@ test("jobs: due when never run or period passed; 0 disables; failures retry with
 });
 
 test("busy desktops are left alone", () => {
-  const idle = { inFlight: 0, controller: "agent" as const, viewers: 0, handoff: false };
+  const idle = { inFlight: 0, controller: "agent" as const, viewers: 0, handoffAt: null };
   assert.equal(busyReason(idle), null);
   assert.match(busyReason({ ...idle, inFlight: 1 })!, /tool call/);
   assert.match(busyReason({ ...idle, controller: "human" })!, /human/);
   assert.match(busyReason({ ...idle, viewers: 1 })!, /watching/);
-  assert.match(busyReason({ ...idle, handoff: true })!, /handoff/);
+  assert.equal(busyReason({ ...idle, handoffAt: 0 }), null, "an open handoff does not hold back the upgrade");
   const now = 10 * HOUR;
   assert.equal(mayRestartChromium(idle, now - 6 * 60_000, now), true);
   assert.equal(mayRestartChromium(idle, now - 60_000, now), false, "used a minute ago");
   assert.equal(mayRestartChromium({ ...idle, viewers: 1 }, 0, now), false);
+  assert.equal(mayRestartChromium({ ...idle, handoffAt: now - HOUR }, 0, now), false, "a sign-in may be half done");
+  assert.equal(mayRestartChromium({ ...idle, handoffAt: 0 }, 0, DAY + 1), true, "a day-old handoff no longer blocks");
 });
 
 test("a desktop asleep too long on an outdated image gets stopped", () => {
@@ -135,7 +137,7 @@ test("patch script output markers", () => {
   assert.match(PATCH_SCRIPT, /nice -n 19/);
 });
 
-function fakePatching(over: { state?: string; busy?: boolean; outdated?: string | null; lastActive?: number; exitCode?: number; stdout?: string; diskBytes?: number; stuck?: string } = {}) {
+function fakePatching(over: { state?: string; busy?: boolean; outdated?: string | null; lastActive?: number; exitCode?: number; stdout?: string; diskBytes?: number; stuck?: string; handoffAt?: number } = {}) {
   const calls: string[] = [];
   const events: string[] = [];
   const docker: any = {
@@ -158,7 +160,7 @@ function fakePatching(over: { state?: string; busy?: boolean; outdated?: string 
   };
   const core: any = {
     getVm: () => ({ name: "pc" }),
-    activity: () => ({ inFlight: over.busy ? 1 : 0, controller: "agent", viewers: 0, handoff: false, lastActiveAt: over.lastActive ?? 0 }),
+    activity: () => ({ inFlight: over.busy ? 1 : 0, controller: "agent", viewers: 0, handoffAt: over.handoffAt ?? null, lastActiveAt: over.lastActive ?? 0 }),
     hold: (_n: string, fn: () => Promise<unknown>) => fn(),
     log: (_vm: string, _a: string, action: string) => void events.push(action),
     power: async (_n: string, action: string) => void calls.push(`power ${action}`),
@@ -215,6 +217,13 @@ test("tick: Chromium restarts after an upgrade only when idle", async () => {
   const recent = fakePatching({ stdout, lastActive: Date.now() });
   await recent.patching.tick();
   assert.ok(!recent.calls.includes("browser.shutdown"), "used a moment ago: wait for a later tick");
+  const asked = fakePatching({ stdout, handoffAt: Date.now() - HOUR });
+  await asked.patching.tick();
+  assert.ok(asked.events.includes("patched"), "an open handoff does not block the upgrade");
+  assert.ok(!asked.calls.includes("browser.shutdown"), "but the browser waits for it");
+  const forgotten = fakePatching({ stdout, handoffAt: Date.now() - 2 * DAY });
+  await forgotten.patching.tick();
+  assert.ok(forgotten.calls.includes("browser.shutdown"), "a forgotten handoff no longer blocks the restart");
 });
 
 test("tick: a long-asleep desktop on an outdated image is stopped, a current one is not", async () => {

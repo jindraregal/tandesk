@@ -7,6 +7,8 @@ export const DAY = 24 * HOUR;
 export const RETRY_AFTER_FAILURE = HOUR;
 /** Chromium is only restarted for a patch once its desktop has been quiet this long. */
 export const CHROMIUM_QUIET_MS = 5 * 60_000;
+/** An open handoff holds back the Chromium restart this long. Handoffs never expire, patches can't wait forever. */
+export const HANDOFF_HOLD_MS = DAY;
 
 export const shortId = (id: string) => id.replace(/^sha256:/, "").slice(0, 12);
 
@@ -31,20 +33,27 @@ export type Activity = {
   inFlight: number;
   controller: "agent" | "human";
   viewers: number;
-  handoff: boolean;
+  /** When the newest open handoff was asked for or opened by the human; null when none is open. */
+  handoffAt: number | null;
 };
 
-/** Why a desktop must not be touched right now, or null. Used for patching and the Chromium restart. */
+/**
+ * Why a desktop must not be touched right now, or null. Used for patching and the Chromium restart.
+ * An open handoff is no reason: installing packages leaves the running browser and its pages alone.
+ */
 export function busyReason(a: Activity): string | null {
   if (a.inFlight > 0) return "a tool call is running";
   if (a.controller === "human") return "a human is driving";
   if (a.viewers > 0) return "someone is watching";
-  if (a.handoff) return "a handoff is open";
   return null;
 }
 
-/** Restart Chromium only when it is idle: nobody driving and quiet for a while. */
+/**
+ * Restart Chromium only when it is idle: nobody driving and quiet for a while. A recent handoff also
+ * waits, since a restart can lose a half-finished sign-in page; an old one no longer does.
+ */
 export function mayRestartChromium(a: Activity, lastActiveAt: number, now: number): boolean {
+  if (a.handoffAt !== null && now - a.handoffAt < HANDOFF_HOLD_MS) return false;
   return busyReason(a) === null && now - lastActiveAt >= CHROMIUM_QUIET_MS;
 }
 
@@ -64,6 +73,8 @@ export function parsePatchOutput(output: string): { upgraded: number; chromiumCh
  * Runs as root inside a desktop: counts pending upgrades first and does nothing when there are none.
  * Niced, non-interactive, keeps existing config files, waits for a dpkg lock a tool call may hold,
  * and clears the apt caches so the writable layer stays small.
+ * Chromium is stale when it started before its binary last changed on disk (ctime: dpkg keeps the
+ * build's mtime). Not `readlink /proc/<pid>/exe`: that is empty under gVisor.
  */
 export const PATCH_SCRIPT = `export DEBIAN_FRONTEND=noninteractive
 V() { dpkg-query -W -f='\${Version}' chromium 2>/dev/null; }
@@ -76,5 +87,9 @@ if [ "$n" -gt 0 ]; then
 else rc=0; fi
 apt-get clean; rm -rf /var/lib/apt/lists/*
 echo "TANDESK-CHROMIUM $before $(V)"
-pid=$(pgrep -o -x chromium); [ -n "$pid" ] && readlink /proc/$pid/exe 2>/dev/null | grep -q deleted && echo TANDESK-STALE
+pid=$(pgrep -o -x chromium)
+if [ -n "$pid" ]; then
+  age=$(ps -o etimes= -p "$pid" | tr -d ' '); changed=$(stat -c %Z /usr/lib/chromium/chromium 2>/dev/null)
+  [ -n "$age" ] && [ -n "$changed" ] && [ "$changed" -gt $(( $(date +%s) - age )) ] && echo TANDESK-STALE
+fi
 exit $rc`;
